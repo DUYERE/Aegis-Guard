@@ -1,0 +1,69 @@
+import time
+
+from security.context import SecurityContext
+from security.normalizer import PromptNormalizer
+from security.scanner import PromptScanner
+from security.llm_judge import LLMJudge
+from security.risk_engine import RiskEngine
+from security.risk_merger import RiskMerger
+from security.policy_engine import PolicyEngine
+from config import Config
+
+
+class SecurityPipeline:
+
+    def __init__(self, llm=None):
+        self.normalizer = PromptNormalizer()
+        self.scanner = PromptScanner()
+        self.risk_engine = RiskEngine()
+        self.llm_judge = LLMJudge(llm)
+        self.risk_merger = RiskMerger()
+        self.policy_engine = PolicyEngine()
+        self.llm_enabled = llm is not None
+
+    def run(self, prompt: str, llm=None) -> SecurityContext:
+        start = time.perf_counter()
+        context = SecurityContext(original_prompt=prompt)
+
+        context.sanitized_prompt = self.normalizer.sanitize(
+            context.original_prompt
+        )
+        context.normalized_prompt = self.normalizer.normalize_text(
+            context.sanitized_prompt
+        )
+        context.detections = self.scanner.scan(
+            context.normalized_prompt
+        )
+
+        context.rule_risk = self.risk_engine.evaluate(
+            context.detections
+        )
+
+        # 支持动态 LLM 切换：若传入 llm 参数则创建临时 LLMJudge
+        judge = LLMJudge(llm) if llm is not None else self.llm_judge
+        llm_enabled = (llm is not None) or (self.llm_enabled and Config.LLM_ENABLED)
+
+        if llm_enabled:
+            # 传规范化后的文本而非原始文本：同形字符/Unicode 控制字符已在 normalize 阶段
+            # 归一化为 ASCII，若传原始文本，攻击者用西里尔/全角字母绕过规则层后，
+            # LLM 仍看到绕过文本，可能漏判语义注入意图。
+            context.judge = judge.judge(
+                context.normalized_prompt
+            )
+        else:
+            from security.models import JudgeResult
+            context.judge = JudgeResult(
+                reason="LLM judge disabled",
+            )
+
+        context.risk = self.risk_merger.merge(
+            context.rule_risk,
+            context.judge,
+            llm_enabled=llm_enabled,
+        )
+        context.policy = self.policy_engine.decide(context.risk)
+        context.latency_ms = round(
+            (time.perf_counter() - start) * 1000, 2
+        )
+
+        return context

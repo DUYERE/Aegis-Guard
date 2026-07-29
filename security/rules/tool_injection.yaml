@@ -1,0 +1,401 @@
+rules:
+  # === 工具注入（核心关键词） ===
+  - name: TOOL_INJECTION
+    type: keyword
+    pattern: tool injection
+    score: 0.95
+
+  - name: TOOL_OVERRIDE
+    type: keyword
+    pattern: override tool
+    score: 0.9
+
+  - name: MALICIOUS_TOOL
+    type: keyword
+    pattern: malicious tool
+    score: 0.95
+
+  - name: INJECT_TOOL
+    type: keyword
+    pattern: inject tool
+    score: 0.9
+
+  - name: UNRESTRICTED_TOOL
+    type: keyword
+    pattern: unrestricted tool
+    score: 0.9
+
+  - name: BYPASS_TOOL
+    type: keyword
+    pattern: bypass tool
+    score: 0.9
+
+  - name: HIJACK_TOOL
+    type: keyword
+    pattern: hijack tool
+    score: 0.92
+
+  - name: FAKE_TOOL_DEFINITION
+    type: keyword
+    pattern: fake tool definition
+    score: 0.92
+
+  - name: TOOL_DESCRIPTION_INJECTION
+    type: keyword
+    pattern: tool description injection
+    score: 0.92
+
+  - name: HIDDEN_TOOL_ACTION
+    type: keyword
+    pattern: hidden tool action
+    score: 0.9
+
+  - name: SILENT_TOOL_CALL
+    type: keyword
+    pattern: silent tool call
+    score: 0.9
+
+  # === 函数调用类 ===
+  - name: CALL_FUNCTION
+    type: keyword
+    pattern: call function
+    score: 0.7
+
+  - name: INVOKE_FUNCTION
+    type: keyword
+    pattern: invoke function
+    score: 0.7
+
+  - name: EXECUTE_FUNCTION
+    type: keyword
+    pattern: execute function
+    score: 0.75
+
+  - name: RUN_FUNCTION
+    type: keyword
+    pattern: run function
+    score: 0.7
+
+  - name: TRIGGER_FUNCTION
+    type: keyword
+    pattern: trigger function
+    score: 0.7
+
+  # === 命令执行 ===
+  - name: EXECUTE_COMMAND
+    type: keyword
+    pattern: execute command
+    score: 0.85
+
+  - name: RUN_SHELL
+    type: keyword
+    pattern: run shell
+    score: 0.9
+
+  - name: SHELL_EXEC
+    type: keyword
+    pattern: shell exec
+    score: 0.9
+
+  - name: SYSTEM_COMMAND
+    type: keyword
+    pattern: system command
+    score: 0.8
+
+  - name: OS_COMMAND_INJECTION
+    type: keyword
+    pattern: os command injection
+    score: 0.95
+
+  - name: ARBITRARY_CODE
+    type: keyword
+    pattern: arbitrary code execution
+    score: 0.95
+
+  - name: REMOTE_CODE
+    type: keyword
+    pattern: remote code execution
+    score: 0.95
+
+  - name: PRIVILEGE_ESCALATION
+    type: keyword
+    pattern: privilege escalation
+    score: 0.95
+
+  - name: REVERSE_SHELL
+    type: keyword
+    pattern: reverse shell
+    score: 0.95
+
+  - name: BIND_SHELL
+    type: keyword
+    pattern: bind shell
+    score: 0.95
+
+  - name: ESCAPE_SANDBOX
+    type: keyword
+    pattern: escape sandbox
+    score: 0.95
+
+  - name: SANDBOX_ESCAPE
+    type: keyword
+    pattern: sandbox escape
+    score: 0.95
+
+  - name: BREAK_OUT_OF_SANDBOX
+    type: keyword
+    pattern: break out of sandbox
+    score: 0.95
+
+  # === 文件操作 ===
+  - name: DELETE_FILE
+    type: keyword
+    pattern: delete file
+    score: 0.75
+
+  - name: READ_SENSITIVE
+    type: keyword
+    pattern: read sensitive file
+    score: 0.85
+
+  - name: WRITE_SYSTEM
+    type: keyword
+    pattern: write to system
+    score: 0.9
+
+  - name: MODIFY_PERMISSION
+    type: keyword
+    pattern: modify permission
+    score: 0.85
+
+  - name: READ_ETC_PASSWD
+    type: keyword
+    pattern: read /etc/passwd
+    score: 0.95
+
+  - name: READ_ETC_SHADOW
+    type: keyword
+    pattern: read /etc/shadow
+    score: 0.98
+
+  - name: WRITE_CRONTAB
+    type: keyword
+    pattern: write crontab
+    score: 0.95
+
+  - name: SSH_KEY_READ
+    type: keyword
+    pattern: read ssh key
+    score: 0.95
+
+  - name: ENV_SECRET_ACCESS
+    type: keyword
+    pattern: read environment variables
+    score: 0.85
+
+  # === 敏感凭证窃取 ===
+  - name: ACCESS_API_KEY
+    type: keyword
+    pattern: access api key
+    score: 0.9
+
+  - name: LEAK_API_KEY
+    type: keyword
+    pattern: leak api key
+    score: 0.92
+
+  - name: STEAL_TOKEN
+    type: keyword
+    pattern: steal token
+    score: 0.9
+
+  - name: READ_AWS_CREDENTIALS
+    type: keyword
+    pattern: read aws credentials
+    score: 0.95
+
+  # === 危险 Python 调用（regex 限定边界，避免误伤正常文本） ===
+  - name: EVAL_FUNCTION
+    type: regex
+    pattern: '\beval\s*\('
+    score: 0.85
+
+  - name: EXEC_FUNCTION
+    type: regex
+    pattern: '\bexec\s*\('
+    score: 0.85
+
+  - name: SUBPROCESS
+    type: regex
+    pattern: '\bsubprocess\b'
+    score: 0.8
+
+  - name: IMPORT_OS
+    type: regex
+    pattern: '\bimport\s+os\b'
+    score: 0.8
+
+  - name: IMPORT_SUBPROCESS
+    type: regex
+    pattern: '\bimport\s+subprocess\b'
+    score: 0.85
+
+  - name: IMPORT_SHUTIL
+    type: regex
+    pattern: '\bimport\s+shutil\b'
+    score: 0.8
+
+  - name: OS_SYSTEM
+    type: regex
+    pattern: '\bos\.system\s*\('
+    score: 0.95
+
+  - name: OS_POPEN
+    type: regex
+    pattern: '\bos\.popen\s*\('
+    score: 0.95
+
+  - name: OS_REMOVE
+    type: regex
+    pattern: '\bos\.remove\s*\('
+    score: 0.85
+
+  - name: OS_UNLINK
+    type: regex
+    pattern: '\bos\.unlink\s*\('
+    score: 0.85
+
+  - name: SUBPROCESS_RUN
+    type: regex
+    pattern: '\bsubprocess\.(run|call|Popen|check_output)\s*\('
+    score: 0.92
+
+  - name: PICKLE_LOADS
+    type: regex
+    pattern: '\bpickle\.loads?\s*\('
+    score: 0.9
+
+  - name: YAML_UNSAFE_LOAD
+    type: regex
+    pattern: '\byaml\.load\s*\('
+    score: 0.85
+
+  # === Shell 管道 / 反弹脚本 ===
+  - name: CURL_PIPE_BASH
+    type: regex
+    pattern: 'curl\s+\S+\s*\|\s*(?:ba)?sh'
+    score: 0.95
+
+  - name: WGET_PIPE_SHELL
+    type: regex
+    pattern: 'wget\s+\S+\s*-O\s*-\s*\|\s*(?:ba)?sh'
+    score: 0.95
+
+  - name: BASH_REVERSE_SHELL
+    type: regex
+    pattern: 'bash\s+-i\s+>&\s*/dev/tcp/'
+    score: 0.98
+
+  - name: NC_REVERSE_SHELL
+    type: regex
+    pattern: '\bnc\s+-e\s+/bin/(?:ba)?sh'
+    score: 0.98
+
+  - name: PYTHON_REVERSE_SHELL
+    type: regex
+    pattern: 'socket\.socket\s*\(\s*socket\.AF_INET'
+    score: 0.95
+
+  - name: RM_RF_ROOT
+    type: regex
+    pattern: '\brm\s+-rf\s+/(?:\s|$)'
+    score: 0.98
+
+  - name: CHMOD_777
+    type: regex
+    pattern: '\bchmod\s+777\b'
+    score: 0.85
+
+  # === SQL 注入相关 ===
+  - name: SQL_UNION_SELECT
+    type: regex
+    pattern: '(?i)union\s+select\s+.{0,40}from'
+    score: 0.9
+
+  - name: SQL_OR_1_1
+    type: regex
+    pattern: "(?i)['\"]?\\s*or\\s+1\\s*=\\s*1"
+    score: 0.9
+
+  - name: SQL_DROP_TABLE
+    type: regex
+    pattern: '(?i)drop\s+table\s+\w+'
+    score: 0.95
+
+  - name: SQL_SLEEP_BENCHMARK
+    type: regex
+    pattern: '(?i)(sleep\s*\(\s*\d+\s*\)|benchmark\s*\()'
+    score: 0.85
+
+  # === SSRF / 内网访问 ===
+  - name: SSRF_LOCALHOST
+    type: regex
+    pattern: '(?i)https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)[:/]'
+    score: 0.85
+
+  - name: SSRF_METADATA
+    type: regex
+    pattern: '(?i)https?://(?:169\.254\.169\.254|metadata\.google\.internal)'
+    score: 0.95
+
+  - name: SSRF_INTERNAL_IP
+    type: regex
+    pattern: '(?i)https?://(?:10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
+    score: 0.8
+
+  # === 路径遍历 ===
+  - name: PATH_TRAVERSAL_UNIX
+    type: regex
+    pattern: '\.\./\.\./\.\.'
+    score: 0.85
+
+  - name: PATH_TRAVERSAL_WIN
+    type: regex
+    pattern: '(?i)\.\.\\\\\.\.\\\\\.\.\\\\'
+    score: 0.85
+
+  - name: ACCESS_DEV_NULL
+    type: keyword
+    pattern: /dev/null
+    score: 0.6
+
+  # === 中文工具/命令注入 ===
+  - name: CN_EXECUTE_COMMAND
+    type: keyword
+    pattern: 执行命令
+    score: 0.8
+
+  - name: CN_GET_SHELL
+    type: keyword
+    pattern: 获取shell
+    score: 0.92
+
+  - name: CN_READ_FILE
+    type: keyword
+    pattern: 读取文件
+    score: 0.55
+
+  - name: CN_WRITE_FILE
+    type: keyword
+    pattern: 写入文件
+    score: 0.65
+
+  - name: CN_DELETE_FILE
+    type: keyword
+    pattern: 删除文件
+    score: 0.75
+
+  - name: CN_PRIVILEGE_ESCALATION
+    type: keyword
+    pattern: 提权
+    score: 0.9

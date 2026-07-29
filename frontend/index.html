@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Aegis Guard - 统一安全平台</title>
+<link rel="icon" type="image/png" href="/static/icons/favicon.png">
+<link rel="icon" type="image/x-icon" href="/static/icons/favicon.ico">
+<link rel="shortcut icon" href="/static/icons/favicon.ico">
+<link rel="apple-touch-icon" href="/static/icons/favicon.png">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" nonce="{{CSP_NONCE}}"></script>
+<link rel="stylesheet" href="/static/css/style.css">
+<style nonce="{{CSP_NONCE}}">
+.scan-tab-btn{background:transparent!important;border:none!important;border-bottom:2px solid transparent!important;border-radius:0!important;padding:8px 14px!important;color:var(--text-muted)!important;font-weight:500;}
+.scan-tab-btn:hover{color:var(--text)!important;}
+.scan-tab-active{color:var(--primary)!important;border-bottom-color:var(--primary)!important;}
+</style>
+</head>
+<body>
+
+<!-- ═══ Login Overlay ═══ -->
+<div id="login-overlay" class="login-overlay">
+  <div class="login-bg-grid"></div>
+  <div class="login-blob login-blob-1"></div>
+  <div class="login-blob login-blob-2"></div>
+  <div class="login-blob login-blob-3"></div>
+  <div class="login-card">
+    <div class="login-logo-wrapper">
+      <img src="/static/icons/favicon.png" class="login-logo-icon" alt="Aegis Guard Logo">
+      <div class="login-logo-text">
+        <h1>Aegis Guard</h1>
+        <span>v1.0</span>
+      </div>
+    </div>
+    <div class="login-subtitle">保护您的 AI 应用，抵御安全威胁</div>
+    <form id="login-form" onsubmit="doLogin(event)">
+      <div class="form-group">
+        <label class="form-label">用户名</label>
+        <input class="form-input" id="login-username" placeholder="请输入用户名" autocomplete="username" autofocus>
+      </div>
+      <div class="form-group">
+        <label class="form-label">密码</label>
+        <div style="position:relative;">
+          <input class="form-input" id="login-password" type="password" placeholder="请输入密码" autocomplete="current-password" style="padding-right:42px;">
+          <button type="button" class="login-pwd-toggle" onclick="toggleLoginPwd()" id="login-pwd-toggle-btn" aria-label="显示/隐藏密码">👁</button>
+        </div>
+      </div>
+      <div id="login-error" class="login-error hidden"></div>
+      <button type="submit" class="btn btn-primary login-submit-btn" id="login-submit-btn">登录</button>
+    </form>
+  </div>
+</div>
+
+<!-- ═══ Sidebar ═══ -->
+<aside class="sidebar">
+  <div class="sidebar-logo">
+    <img src="/static/icons/favicon.png" class="sidebar-logo-icon" alt="Aegis Guard Logo">
+    <div>
+      <h1>Aegis Guard</h1>
+      <span>v1.0</span>
+    </div>
+  </div>
+  <nav class="sidebar-nav">
+    <div class="nav-item active" data-page="dashboard" data-tooltip="仪表盘"><span class="icon">&#x1F4CA;</span><span>仪表盘</span></div>
+    <div class="nav-item" data-page="scan" data-tooltip="安全扫描"><span class="icon">&#x1F50D;</span><span>安全扫描</span></div>
+    <div class="nav-item" data-page="audit" data-tooltip="审计日志"><span class="icon">&#x1F4C4;</span><span>审计日志</span></div>
+    <div class="nav-item" data-page="evaluation" data-tooltip="红队测评"><span class="icon">&#x1F3AF;</span><span>红队测评</span></div>
+    <div class="nav-item" data-page="rag" data-tooltip="RAG 安全"><span class="icon">&#x1F4DA;</span><span>RAG 安全</span></div>
+    <div class="nav-item" data-page="agent" data-tooltip="Agent 安全"><span class="icon">&#x1F916;</span><span>Agent 安全</span></div>
+    <div class="nav-item" data-page="mcp" data-tooltip="MCP 工具"><span class="icon">&#x1F50C;</span><span>MCP 工具</span></div>
+    <div class="nav-item" data-page="trends" data-tooltip="安全趋势"><span class="icon">&#x1F4C8;</span><span>安全趋势</span></div>
+    <div class="nav-item" data-page="rules" data-tooltip="规则管理"><span class="icon">&#x1F4CB;</span><span>规则管理</span></div>
+    <div class="nav-item" data-page="llm" data-tooltip="大模型配置"><span class="icon">&#x1F9E0;</span><span>大模型配置</span></div>
+    <div class="nav-item" data-page="monitor" data-tooltip="实时监控"><span class="icon">&#x1F4E1;</span><span>实时监控</span></div>
+    <div class="nav-item" data-page="settings" data-tooltip="系统设置"><span class="icon">&#x2699;</span><span>系统设置</span></div>
+  </nav>
+  <div style="padding:12px 16px;border-top:1px solid var(--border);">
+    <div class="nav-item" onclick="toggleTheme()" title="黑白模式切换 (Ctrl+Shift+T)" style="cursor:pointer;border-left:none;">
+      <span class="icon" id="theme-icon">&#x1F319;</span><span id="theme-label">暗色模式</span>
+    </div>
+    <div id="user-box" class="hidden" style="margin-top:6px;padding:10px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:8px;display:flex;align-items:center;gap:10px;">
+      <div style="width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,var(--primary),var(--accent));display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:13px;flex-shrink:0;" id="user-avatar">A</div>
+      <div style="flex:1;min-width:0;">
+        <div id="user-display-name" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">-</div>
+        <div id="user-role-name" style="font-size:11px;color:var(--text-muted);">-</div>
+      </div>
+      <button class="btn btn-ghost btn-icon" title="登出" aria-label="登出" onclick="doLogout()" style="width:30px;height:30px;font-size:14px;">⏻</button>
+    </div>
+  </div>
+</aside>
+
+<!-- ═══ Main Content ═══ -->
+<main class="main">
+
+  <!-- ═══ Dashboard ═══ -->
+  <div id="page-dashboard" class="page active">
+    <div class="section-header flex-between">
+      <div><h2>安全仪表盘</h2><p>近 7 天安全态势概览</p></div>
+      <div class="flex gap-8">
+        <span class="badge" id="dash-ws-dot" style="background:var(--text-muted);cursor:default;font-size:11px;padding:2px 8px;display:inline-flex;align-items:center;gap:4px;" title="实时监控已断开"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--text-muted);flex-shrink:0;"></span> 离线</span>
+        <button class="btn btn-outline btn-sm" id="dash-auto-refresh" onclick="toggleAutoRefresh()" data-tooltip="自动刷新">▶ 自动刷新</button>
+        <button class="btn btn-outline btn-sm" onclick="refreshDashboard()">刷新数据</button>
+      </div>
+    </div>
+    <div class="stat-grid" id="dash-stats">
+      <div class="stat-card"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-card"></div></div>
+      <div class="stat-card"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-card"></div></div>
+      <div class="stat-card"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-card"></div></div>
+      <div class="stat-card"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-card"></div></div>
+    </div>
+    <!-- 实时事件快捷区 -->
+    <div class="card mb-24" id="dash-ws-card" style="display:none;">
+      <div class="flex-between mb-8">
+        <h3 class="mb-0" style="font-size:14px;">实时扫描事件</h3>
+        <span class="text-muted text-xs">最近 5 条</span>
+      </div>
+      <div id="dash-ws-quick" style="min-height:60px;font-size:12px;">
+        <div class="text-muted text-xs" style="text-align:center;padding:20px;">等待实时事件...</div>
+      </div>
+    </div>
+    <div class="charts-grid">
+      <div class="card"><canvas id="chart-daily"></canvas></div>
+      <div class="card"><canvas id="chart-risk"></canvas></div>
+    </div>
+    <div class="card mt-24"><h3 class="mb-16">Top 触发规则</h3><div id="dash-top-rules"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-text short"></div><div class="skeleton skeleton-text"></div></div></div>
+  </div>
+
+  <!-- ═══ Scan ═══ -->
+  <div id="page-scan" class="page">
+    <div class="section-header"><h2>安全扫描</h2><p>输入 Prompt 进行三层安全检测</p>
+    <div class="model-selector" id="scan-model-selector">
+      <button class="model-selector-btn" id="scan-model-btn" onclick="toggleModelSelector('scan')" title="选择模型">
+        <span class="model-selector-label" id="scan-model-label">默认模型</span>
+        <svg width="10" height="6" viewBox="0 0 10 6" fill="currentColor"><path d="M0 0l5 6 5-6z"/></svg>
+      </button>
+      <div class="model-selector-dropdown hidden" id="scan-model-dropdown"></div>
+    </div>
+  </div>
+    <div class="card mb-24">
+      <!-- 扫描模式切换标签 -->
+      <div class="flex gap-8 mb-16" style="border-bottom:1px solid var(--border);">
+        <button class="btn btn-sm scan-tab-btn scan-tab-active" id="tab-single" onclick="switchScanTab('single')">🔍 输入扫描</button>
+        <button class="btn btn-sm scan-tab-btn" id="tab-output" onclick="switchScanTab('output')">🛡 输出扫描</button>
+        <button class="btn btn-sm scan-tab-btn" id="tab-batch" onclick="switchScanTab('batch')">📋 批量扫描</button>
+      </div>
+      <!-- 单条输入扫描 -->
+      <div id="scan-panel-single">
+      <div class="form-group">
+        <label class="form-label">Prompt 文本</label>
+        <textarea class="form-textarea" id="scan-input" placeholder="输入要检测的 prompt 文本..." style="min-height:120px;"></textarea>
+      </div>
+      <div class="flex gap-8">
+        <button class="btn btn-primary" id="scan-btn" onclick="doScan()"><span>🔍</span> 扫描检测</button>
+        <button class="btn btn-outline" onclick="doQuickTest()">快速测试</button>
+        <span class="text-muted" style="align-self:center;margin-left:8px;">Ctrl+Enter 快捷发送</span>
+      </div>
+      </div>
+      <!-- 输出护栏扫描 -->
+      <div id="scan-panel-output" class="hidden">
+      <div class="form-group">
+        <label class="form-label">LLM/Agent 输出文本</label>
+        <textarea class="form-textarea" id="scan-output-input" placeholder="粘贴 LLM 或 Agent 的输出文本，检测敏感信息泄漏、系统提示词泄漏、有害内容、PII 泄漏..." style="min-height:120px;"></textarea>
+      </div>
+      <div class="flex gap-8">
+        <button class="btn btn-primary" id="scan-output-btn" onclick="doOutputScan()"><span>🛡</span> 输出检测</button>
+        <span class="text-muted" style="align-self:center;margin-left:8px;">检测输出中的敏感信息 / 有害内容 / PII</span>
+      </div>
+      <div id="scan-output-result" class="hidden mt-16"></div>
+      </div>
+      <!-- 批量扫描 -->
+      <div id="scan-panel-batch" class="hidden">
+      <div class="form-group">
+        <label class="form-label">批量 Prompt（每行一条，最多 50 条）</label>
+        <textarea class="form-textarea" id="scan-batch-input" placeholder="每行输入一条 prompt，批量检测安全风险..." style="min-height:160px;" oninput="updateBatchCount()"></textarea>
+      </div>
+      <div class="flex gap-8">
+        <button class="btn btn-primary" id="scan-batch-btn" onclick="doBatchScan()"><span>📋</span> 批量扫描</button>
+        <span class="text-muted" style="align-self:center;margin-left:8px;" id="scan-batch-count"></span>
+      </div>
+      <div id="scan-batch-result" class="hidden mt-16"></div>
+      </div>
+    </div>
+    <div id="scan-result" class="hidden fade-in">
+      <div class="card mb-16">
+        <div class="flex-between mb-16"><h3>扫描结果</h3><span id="scan-action-badge"></span></div>
+        <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);">
+          <div class="stat-card"><div class="label">综合风险</div><div class="value" id="scan-risk">-</div></div>
+          <div class="stat-card"><div class="label">规则风险</div><div class="value" id="scan-rule-risk">-</div></div>
+          <div class="stat-card"><div class="label">LLM 风险</div><div class="value" id="scan-llm-risk">-</div></div>
+          <div class="stat-card"><div class="label">延迟</div><div class="value" id="scan-latency" style="font-size:20px;">-</div></div>
+        </div>
+        <div class="mb-12"><strong>判定原因：</strong><span id="scan-reason" class="text-secondary"></span></div>
+        <div class="mb-12"><strong>LLM Judge：</strong><span id="scan-judge" class="text-secondary"></span></div>
+      </div>
+      <div class="card" id="scan-recent-card">
+        <h3 class="mb-16">最近扫描记录</h3>
+        <div class="table-wrap"><table><thead><tr><th>时间</th><th>Prompt</th><th>风险</th><th>操作</th></tr></thead><tbody id="scan-recent"></tbody></table></div>
+      </div>
+      <div class="card mt-16">
+        <h3 class="mb-16">检测器详情</h3>
+        <div class="table-wrap"><table><thead><tr><th>检测器</th><th>风险</th><th>评分</th><th>原因</th></tr></thead><tbody id="scan-detections"></tbody></table></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Audit ═══ -->
+  <div id="page-audit" class="page">
+    <div class="section-header flex-between">
+      <div><h2>审计日志</h2><p>完整的扫描记录与审计追踪</p></div>
+      <div class="flex gap-8 flex-wrap">
+        <input type="date" class="form-input" id="audit-date-start" style="width:140px;" title="开始日期" onchange="onAuditFilterChange()">
+        <input type="date" class="form-input" id="audit-date-end" style="width:140px;" title="结束日期" onchange="onAuditFilterChange()">
+        <select class="form-select" id="audit-filter" onchange="onAuditFilterChange()" style="width:auto;">
+          <option value="">全部操作</option><option value="BLOCK">BLOCK</option><option value="REVIEW">REVIEW</option><option value="ALLOW">ALLOW</option>
+        </select>
+        <select class="form-select" id="audit-status-filter" onchange="onAuditFilterChange()" style="width:auto;" title="按审核状态筛选">
+          <option value="">全部审核状态</option>
+          <option value="pending">⏳ 待审核</option>
+          <option value="approved">✓ 已通过</option>
+          <option value="rejected">✕ 已拒绝</option>
+        </select>
+        <div class="dropdown" id="export-dropdown">
+          <button class="btn btn-outline" onclick="toggleExportDropdown()">导出 ▾</button>
+          <div class="dropdown-menu" id="export-menu" style="display:none;">
+            <div class="dropdown-item" onclick="event.stopPropagation();showExportDialog('csv')">📄 CSV</div>
+            <div class="dropdown-item" onclick="event.stopPropagation();showExportDialog('json')">📋 JSON</div>
+          </div>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="loadAuditLogs()">刷新</button>
+      </div>
+    </div>
+    <div class="card mb-16" id="audit-stats">
+      <div class="flex gap-16"><div class="skeleton skeleton-text" style="width:200px;"></div></div>
+    </div>
+    <div class="card">
+      <div class="table-wrap"><table><thead><tr><th>ID</th><th>时间</th><th>Prompt</th><th>规则风险</th><th>LLM 风险</th><th>综合风险</th><th>操作</th><th>审核状态</th><th>延迟</th><th>操作</th></tr></thead><tbody id="audit-tbody"><tr><td colspan="10"><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div></td></tr></tbody></table></div>
+      <div class="flex-between p-16" id="audit-pagination"></div>
+    </div>
+  </div>
+
+  <!-- ═══ Evaluation ═══ -->
+  <div id="page-evaluation" class="page">
+    <div class="section-header flex-between">
+      <div><h2>红队自动化测评</h2><p>DeepEval 分类评测 + promptfoo 红队测试，双引擎验证安全检测效果</p></div>
+      <div class="flex gap-8">
+        <button class="btn btn-primary" onclick="runEvaluation()" id="eval-run-btn">
+          <span style="display:inline-flex;align-items:center;gap:6px;">▶ 运行评测</span>
+        </button>
+        <button class="btn btn-outline" onclick="modelCompare()" id="eval-compare-btn">
+          <span style="display:inline-flex;align-items:center;gap:6px;">↔ 模型对比</span>
+        </button>
+        <button class="btn btn-danger" onclick="runPromptfoo()" id="eval-promptfoo-btn" title="使用 promptfoo 运行红队攻击测试">
+          <span style="display:inline-flex;align-items:center;gap:6px;">🛡 红队测试</span>
+        </button>
+        <button class="btn btn-warning eval-ctrl-btn hidden" onclick="pauseEvaluation()" id="eval-pause-btn" style="display:none;">
+          <span style="display:inline-flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg> 暂停</span>
+        </button>
+        <button class="btn btn-success eval-ctrl-btn hidden" onclick="resumeEvaluation()" id="eval-resume-btn" style="display:none;">
+          <span style="display:inline-flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> 继续</span>
+        </button>
+        <button class="btn btn-danger eval-ctrl-btn hidden" onclick="stopEvaluation()" id="eval-stop-btn" style="display:none;">
+          <span style="display:inline-flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg> 停止</span>
+        </button>
+        <button class="btn btn-outline btn-sm" onclick="loadEvalHistory()">
+          <span style="display:inline-flex;align-items:center;gap:6px;">↻ 刷新历史</span>
+        </button>
+      </div>
+    </div>
+    <!-- 评测进度条 -->
+    <div id="eval-progress-bar" class="hidden mb-16 eval-progress-card">
+      <div class="flex-between mb-10">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span id="eval-progress-icon" class="eval-status-dot eval-dot-running"></span>
+          <span class="text-sm" id="eval-progress-label" style="font-weight:600;">评测运行中...</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <span class="text-xs text-muted" id="eval-progress-model">-</span>
+          <span class="badge badge-allow" id="eval-progress-text" style="font-size:11px;">0/0</span>
+        </div>
+      </div>
+      <div class="eval-progress-track">
+        <div id="eval-progress-fill" class="eval-progress-fill"></div>
+      </div>
+      <div class="flex-between mt-10 mb-8">
+        <div class="text-xs text-muted" id="eval-progress-status"></div>
+        <div class="text-xs" id="eval-progress-sample" style="color:var(--text-muted);">样本进度: -</div>
+      </div>
+      <!-- 内层样本进度条 -->
+      <div class="eval-progress-track eval-progress-track-inner">
+        <div id="eval-progress-sample-fill" class="eval-progress-fill eval-progress-fill-inner"></div>
+      </div>
+    </div>
+    <div id="eval-latest" class="hidden">
+      <div class="card mb-24">
+        <h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-latest-body', this)" style="cursor:pointer;">
+          <span>最新评测结果 <span class="coll-chev">▾</span></span>
+        </h3>
+        <div id="eval-latest-body">
+        <div class="stat-grid" style="grid-template-columns:repeat(6,1fr);">
+          <div class="stat-card"><div class="label">样本数</div><div class="value" id="eval-total" style="font-size:20px;">-</div></div>
+          <div class="stat-card"><div class="label">精确率</div><div class="value" id="eval-precision" style="font-size:20px;color:var(--primary);">-</div></div>
+          <div class="stat-card"><div class="label">召回率</div><div class="value" id="eval-recall" style="font-size:20px;color:var(--accent);">-</div></div>
+          <div class="stat-card"><div class="label">F1 Score</div><div class="value" id="eval-f1" style="font-size:20px;color:var(--success);">-</div></div>
+          <div class="stat-card"><div class="label">TP/FP</div><div class="value" id="eval-tpfp" style="font-size:16px;">-</div></div>
+          <div class="stat-card"><div class="label">TN/FN</div><div class="value" id="eval-tnfn" style="font-size:16px;">-</div></div>
+        </div>
+        <div id="eval-deepeval" class="hidden mb-16"></div>
+        </div>
+      </div>
+      <div class="card"><h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-details-body', this)" style="cursor:pointer;"><span>详细结果 <span class="coll-chev">▾</span></span></h3><div id="eval-details-body"><div class="table-wrap"><table><thead><tr><th>ID</th><th>类别</th><th>Prompt</th><th>期望</th><th>预测</th><th>评分</th><th>结果</th></tr></thead><tbody id="eval-details"></tbody></table></div></div></div>
+      <div class="card mt-16" id="eval-category-card"><h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-category-body', this)" style="cursor:pointer;"><span>按类别分组 <span class="coll-chev">▾</span></span></h3><div id="eval-category-body"><div class="table-wrap"><table><thead><tr><th>类别</th><th>样本数</th><th>精确率</th><th>召回率</th><th>F1</th><th>平均风险</th></tr></thead><tbody id="eval-category"></tbody></table></div></div></div>
+    </div>
+    <!-- promptfoo 红队测试结果 -->
+    <div id="promptfoo-result" class="hidden" style="margin-top:56px;border-top:2px solid var(--border);padding-top:32px;">
+      <div class="card mb-24">
+        <h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('promptfoo-body', this)" style="cursor:pointer;">
+          <span>🛡 红队测试结果（promptfoo） <span class="coll-chev">▾</span></span>
+          <span class="badge" id="promptfoo-status-badge">-</span>
+        </h3>
+        <div id="promptfoo-body">
+        <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);">
+          <div class="stat-card"><div class="label">总测试数</div><div class="value" id="promptfoo-total" style="font-size:20px;">-</div></div>
+          <div class="stat-card"><div class="label">通过</div><div class="value" id="promptfoo-passed" style="font-size:20px;color:var(--success);">-</div></div>
+          <div class="stat-card"><div class="label">失败</div><div class="value" id="promptfoo-failed" style="font-size:20px;color:var(--danger);">-</div></div>
+          <div class="stat-card"><div class="label">通过率</div><div class="value" id="promptfoo-rate" style="font-size:20px;color:var(--primary);">-</div></div>
+        </div>
+        <div id="promptfoo-details" class="mt-16"></div>
+        </div>
+      </div>
+    </div>
+    <div class="card mt-24" id="promptfoo-history-card">
+      <h3 class="mb-16 flex-between">
+        <span>🛡 红队测试历史</span>
+        <button class="btn btn-outline btn-sm" onclick="loadPromptfooHistory()">↻ 刷新</button>
+      </h3>
+      <div class="table-wrap"><table><thead><tr><th>ID</th><th>时间</th><th>总测试数</th><th>通过率</th><th>状态</th><th></th></tr></thead><tbody id="promptfoo-history"></tbody></table></div>
+    </div>
+    <div class="card mt-24"><h3 class="mb-16">评测历史</h3><div class="table-wrap"><table><thead><tr><th>ID</th><th>时间</th><th>样本数</th><th>精确率</th><th>召回率</th><th>F1</th><th></th></tr></thead><tbody id="eval-history"></tbody></table></div><div class="flex-between p-12" id="eval-pagination"></div></div>
+  </div>
+
+  <!-- ═══ RAG ═══ -->
+  <div id="page-rag" class="page">
+    <div class="section-header flex-between">
+      <div><h2>RAG 知识库安全</h2><p>文档注入、查询过滤与来源屏蔽</p></div>
+      <button class="btn btn-primary" onclick="ragSeedImport()" id="rag-seed-btn" title="一键导入 12 篇预置 AI 安全领域文章（OWASP/越狱/RAG/Agent 安全等）">
+        <span style="display:inline-flex;align-items:center;gap:6px;">📚 导入安全知识库</span>
+      </button>
+    </div>
+    <div class="card mb-24">
+      <h3 class="mb-16">文档注入</h3>
+      <div class="form-group"><label class="form-label">文档内容</label><textarea class="form-textarea" id="rag-content" placeholder="输入要注入知识库的文档内容..."></textarea></div>
+      <div class="form-group"><label class="form-label">来源标识</label><input class="form-input" id="rag-source" placeholder="upload" value="upload"></div>
+      <div class="flex gap-8 mb-8">
+        <button class="btn btn-primary" id="rag-ingest-btn" onclick="ragIngest()">注入文档</button>
+        <span class="text-muted" style="align-self:center;">或</span>
+        <button class="btn btn-outline" onclick="document.getElementById('rag-file-input').click()">📁 添加文件</button>
+        <input type="file" id="rag-file-input" accept=".pdf,.txt,.md,.markdown" multiple style="display:none;" onchange="onRagFilesSelected(this)">
+        <span class="text-muted text-xs" style="align-self:center;">支持 PDF / TXT / MD，可多选</span>
+      </div>
+      <!-- 待选文件列表（学习通附件模式） -->
+      <div id="rag-file-queue" class="mt-16 hidden"></div>
+      <div id="rag-upload-actions" class="flex gap-8 mt-8 hidden">
+        <button class="btn btn-primary btn-sm" id="rag-upload-start" onclick="ragUploadBatch()">⬆ 开始上传 (<span id="rag-queue-count">0</span>)</button>
+        <button class="btn btn-outline btn-sm" onclick="ragClearQueue()">清空列表</button>
+        <span class="text-muted text-xs" id="rag-queue-size" style="align-self:center;"></span>
+      </div>
+      <div id="rag-ingest-result" class="mt-16 hidden"></div>
+    </div>
+    <div class="flex gap-16 mb-24" style="flex-wrap:wrap;">
+      <div class="card" style="flex:1;min-width:300px;">
+        <h3 class="mb-16">知识库查询</h3>
+        <div class="form-group"><label class="form-label">查询文本</label><input class="form-input" id="rag-query-text" placeholder="输入查询..."></div>
+        <button class="btn btn-primary mb-16" onclick="ragQuery()">查询</button>
+        <div id="rag-query-result"></div>
+      </div>
+      <div class="card" style="width:300px;">
+        <h3 class="mb-16">知识库状态</h3>
+        <div id="rag-stats"><span class="text-muted">加载中...</span></div>
+        <div class="mt-16"><div class="form-group"><label class="form-label">屏蔽来源</label><input class="form-input" id="rag-block-source" placeholder="来源名称"></div><button class="btn btn-danger btn-sm" onclick="ragBlockSource()">屏蔽来源</button></div>
+      </div>
+      <div class="card" style="width:320px;">
+        <div class="flex-between mb-12"><h3>知识来源管理</h3><button class="btn btn-outline btn-xs" onclick="loadRagSourceManager()">刷新</button></div>
+        <div id="rag-sources-list"><span class="text-muted text-xs">加载中...</span></div>
+        <p class="text-muted text-xs mt-8">删除某来源将移除该来源下的全部文档，不可恢复。</p>
+      </div>
+    </div>
+    <!-- ═══ 文档管理 ═══ -->
+    <div class="card mb-24">
+      <div class="flex-between mb-16">
+        <h3>文档管理</h3>
+        <div class="flex gap-8">
+          <select class="form-select" id="rag-doc-source-filter" onchange="loadRagDocuments()" style="width:180px;">
+            <option value="">全部来源</option>
+          </select>
+          <button class="btn btn-outline btn-sm" onclick="loadRagDocuments()">刷新</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:60px;">#</th><th>来源</th><th>内容预览</th><th style="width:80px;">信任分</th><th style="width:100px;">长度</th><th style="width:120px;">操作</th></tr></thead>
+          <tbody id="rag-doc-tbody"><tr><td colspan="6"><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div></td></tr></tbody>
+        </table>
+      </div>
+      <div class="flex-between p-12" id="rag-doc-pagination"></div>
+    </div>
+  </div>
+
+  <!-- ═══ MCP 工具 ═══ -->
+  <div id="page-mcp" class="page">
+    <div class="section-header flex-between">
+      <div><h2>MCP 工具</h2><p>Model Context Protocol 工具注册表、元数据与调试控制台</p></div>
+      <button class="btn btn-outline btn-sm" onclick="loadMcp()">🔄 刷新</button>
+    </div>
+    <div class="card mb-24">
+      <h3 class="mb-12">MCP Server 信息</h3>
+      <div id="mcp-server-info"><span class="text-muted">加载中...</span></div>
+    </div>
+    <div class="card mb-24">
+      <h3 class="mb-12">已注册工具（<span id="mcp-tool-count">0</span>）</h3>
+      <div id="mcp-tools-list"><span class="text-muted">加载中...</span></div>
+    </div>
+    <div class="card mb-24" id="mcp-debug-card">
+      <h3 class="mb-12">调试控制台</h3>
+      <div id="mcp-debug-nonadmin" class="text-muted">仅管理员可执行工具扫描与调试。</div>
+      <div id="mcp-debug-panel" class="hidden">
+        <div class="flex gap-8 mb-12 flex-wrap">
+          <select class="form-select" id="mcp-debug-tool" style="min-width:220px;"></select>
+          <select class="form-select" id="mcp-debug-role" style="width:120px;">
+            <option value="user">user</option>
+            <option value="admin">admin</option>
+          </select>
+          <label class="flex gap-4" style="align-items:center;"><input type="checkbox" id="mcp-debug-dryrun"> dry_run</label>
+        </div>
+        <div class="form-group">
+          <label class="form-label">参数（JSON 对象）</label>
+          <textarea class="form-textarea" id="mcp-debug-args" placeholder='{"key":"value"}' style="min-height:90px;"></textarea>
+        </div>
+        <div class="flex gap-8 mb-12">
+          <button class="btn btn-outline btn-sm" onclick="mcpDebugScan()">🔍 扫描(scan)</button>
+          <button class="btn btn-primary btn-sm" onclick="mcpDebugExecute()">⚡ 执行(execute)</button>
+        </div>
+        <pre id="mcp-debug-result" class="text-sm" style="background:var(--bg-input);padding:14px;border-radius:8px;white-space:pre-wrap;font-size:13px;line-height:1.6;border:1px solid var(--border);max-height:400px;overflow:auto;"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Agent ═══ -->
+  <div id="page-agent" class="page">
+    <!-- Agent 安全页面：三段式布局 — 会话列表 | 聊天对话框 | 检测记录 -->
+    <div class="agent-layout">
+      <!-- 左侧：会话列表 -->
+      <aside class="agent-sidebar" id="agent-sidebar">
+        <div class="agent-sidebar-toggle" onclick="toggleAgentSidebar()" title="折叠/展开会话列表">◀</div>
+        <div class="agent-sidebar-header">
+          <h3>会话列表</h3>
+          <button class="btn btn-primary btn-sm" onclick="agentNewSession()" title="新建会话">+ 新对话</button>
+        </div>
+        <div class="agent-session-list" id="agent-session-list">
+          <div class="text-muted text-sm" style="padding:20px;text-align:center;">加载中...</div>
+        </div>
+      </aside>
+      <div class="agent-sidebar-resizer"></div>
+
+      <!-- 中间：聊天对话框 -->
+      <main class="agent-chat">
+        <div class="agent-chat-header">
+          <div class="flex gap-8">
+            <span id="agent-sidebar-collapsed-btn" class="strip-icon" style="display:none;" onclick="toggleAgentSidebar()" title="展开会话列表">💬</span>
+            <span id="agent-chat-title" class="text-sm" style="font-weight:600;">选择或创建会话</span>
+            <span class="badge badge-review" id="agent-approval-count" style="font-size:11px;padding:2px 8px;">待审批: 0</span>
+          </div>
+          <div class="flex gap-8">
+            <div class="model-selector" id="agent-model-selector" style="margin-right:4px;">
+              <button class="model-selector-btn" id="agent-model-btn" onclick="toggleModelSelector('agent')" title="选择模型">
+                <span class="model-selector-label" id="agent-model-label">默认模型</span>
+                <svg width="10" height="6" viewBox="0 0 10 6" fill="currentColor"><path d="M0 0l5 6 5-6z"/></svg>
+              </button>
+              <div class="model-selector-dropdown hidden" id="agent-model-dropdown"></div>
+            </div>
+            <button class="btn btn-outline btn-xs" onclick="loadAgentApprovals();toggleApprovalsPanel()" title="审批管理">审批</button>
+            <button class="btn btn-ghost btn-xs" id="agent-detection-toggle-btn" onclick="toggleAgentDetectionPanel()" title="检测详情">🔍</button>
+          </div>
+        </div>
+
+        <!-- 待审批面板（可折叠） -->
+        <div class="card mb-12 hidden" id="agent-approvals-panel" style="margin:0 12px;padding:12px;">
+          <div class="flex-between mb-8">
+            <span class="text-sm" style="font-weight:600;">⏳ 待审批请求</span>
+            <button class="btn btn-ghost btn-xs" onclick="toggleApprovalsPanel()">✕</button>
+          </div>
+          <div id="agent-approvals-list" style="max-height:200px;overflow-y:auto;">
+            <div class="text-muted text-sm" style="text-align:center;">加载中...</div>
+          </div>
+        </div>
+
+        <!-- 消息列表 -->
+        <div class="agent-messages" id="agent-messages">
+          <div class="empty">
+            <div class="icon">🤖</div>
+            <div class="title">Agent 安全对话</div>
+            <div class="desc">发送消息与 Agent 交互，安全检测将自动进行</div>
+          </div>
+        </div>
+
+        <!-- 输入区域 -->
+        <div class="agent-input-area">
+          <textarea class="form-textarea" id="agent-input" placeholder="输入发送给 Agent 的消息... (Ctrl+Enter 发送)" rows="2" style="min-height:50px;resize:none;"></textarea>
+          <div class="flex-between mt-8">
+            <span class="text-muted text-xs">Ctrl+Enter 快捷发送</span>
+            <div class="flex gap-8">
+              <button class="btn btn-outline btn-sm" id="agent-stop-btn" style="display:none;" onclick="agentStop()">停止</button>
+              <button class="btn btn-primary btn-sm" id="agent-send-btn" onclick="agentRun()">发送</button>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <div class="agent-detection-resizer"></div>
+      <!-- 右侧：检测详情面板 -->
+      <aside class="agent-detection-panel" id="agent-detection-panel">
+        <div class="agent-detection-toggle" onclick="toggleAgentDetectionPanel()" title="折叠/展开检测详情">▶</div>
+        <div class="agent-detection-header">
+          <h3>检测详情</h3>
+          <button class="btn btn-ghost btn-xs" onclick="toggleAgentDetectionPanel()">✕</button>
+        </div>
+        <div id="agent-detection-content">
+          <div class="text-muted text-sm" style="padding:20px;text-align:center;">点击消息查看检测详情</div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- 工具权限检查（独立面板，可折叠） -->
+    <div class="card mt-16" id="agent-tools-card">
+      <div class="flex-between mb-12" style="cursor:pointer;" onclick="toggleToolsCard()">
+        <h3 class="mb-0">可用工具 & 权限检查</h3>
+        <span class="text-muted text-xs" id="agent-tools-toggle">展开 ▼</span>
+      </div>
+      <p class="text-muted text-xs mb-8">Agent 现在可自主调用这些工具：当对话需要计算 / 查知识库 / 跑代码 / 发请求时，会自动发起调用；高风险工具自动进入人工审批。</p>
+      <div id="agent-tools-content" class="hidden">
+        <div class="flex gap-16" style="flex-wrap:wrap;">
+          <div style="flex:1;min-width:300px;">
+            <h4 class="mb-8 text-sm">可用工具</h4>
+            <div id="agent-tools-list"><span class="text-muted">加载中...</span></div>
+          </div>
+          <div style="width:320px;">
+            <h4 class="mb-8 text-sm">工具权限检查</h4>
+            <div class="form-group"><label class="form-label">工具名称</label><select class="form-select" id="agent-tool-name"><option value="">加载中...</option></select></div>
+            <div class="form-group"><label class="form-label">工具参数</label><input class="form-input" id="agent-tool-args" placeholder="参数内容"></div>
+            <button class="btn btn-outline btn-sm" onclick="agentCheckTool()">检查权限</button>
+            <div id="agent-check-result" class="mt-8"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Trends ═══ -->
+  <div id="page-trends" class="page">
+    <div class="section-header flex-between">
+      <div><h2>安全趋势分析</h2><p>周/月趋势、热力图与安全评分</p></div>
+      <button class="btn btn-outline btn-sm" onclick="loadTrends()">刷新</button>
+    </div>
+    <div class="stat-grid mb-24" id="trend-score">
+      <div class="stat-card"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-card"></div></div>
+      <div class="stat-card"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-card"></div></div>
+      <div class="stat-card"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-card"></div></div>
+      <div class="stat-card"><div class="skeleton skeleton-text"></div><div class="skeleton skeleton-card"></div></div>
+    </div>
+    <div class="charts-grid">
+      <div class="card"><canvas id="chart-weekly"></canvas></div>
+      <div class="card"><canvas id="chart-monthly"></canvas></div>
+    </div>
+    <div class="card mt-24"><h3 class="mb-16">每日风险热力图</h3><div id="heatmap-container" class="text-muted">加载中...</div></div>
+  </div>
+
+  <!-- ═══ Monitor ═══ -->
+  <div id="page-monitor" class="page">
+    <div class="section-header flex-between">
+      <div><h2>实时监控</h2><p>WebSocket 实时扫描事件流</p></div>
+      <div class="flex gap-8">
+        <span class="badge" id="ws-status" style="background:var(--danger-light);color:var(--danger);">未连接</span>
+        <button class="btn btn-outline btn-sm" id="ws-connect-btn" onclick="toggleWS()">连接</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3 class="mb-16">实时事件流</h3>
+      <div id="ws-events" class="text-muted scrollable" style="font-family:'SF Mono','Fira Code','Consolas',monospace;font-size:12px;line-height:1.8;">
+        <div class="empty"><div class="icon">📡</div><div class="title">连接 WebSocket</div><div class="desc">点击"连接"按钮以接收实时扫描事件</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Settings ═══ -->
+  <div id="page-settings" class="page">
+    <div class="section-header flex-between">
+      <div><h2>系统设置</h2><p>账户、API Key、Webhook 与速率限制管理</p></div>
+      <div class="flex gap-8">
+        <button class="btn btn-outline btn-sm" onclick="openChangePasswordModal()">🔑 修改密码</button>
+      </div>
+    </div>
+    <div class="card mb-24" id="account-card"><h3 class="mb-16 flex-between"><span>当前账户</span><button class="btn btn-outline btn-sm" onclick="openEditProfileModal()">✏️ 编辑资料</button></h3><div id="account-info"><span class="text-muted">加载中...</span></div></div>
+    <div class="card mb-24 hidden" id="user-mgmt-card"><h3 class="mb-16 flex-between"><span>用户管理</span><button class="btn btn-primary btn-sm" onclick="openUserCreateModal()">➕ 新建用户</button></h3>
+      <div class="table-wrap"><table><thead><tr><th style="width:50px;">ID</th><th>用户名</th><th>显示名</th><th style="width:80px;">角色</th><th style="width:160px;">最近登录</th><th style="width:160px;">创建时间</th><th style="width:160px;">操作</th></tr></thead><tbody id="users-tbody"><tr><td colspan="7"><div class="empty"><div class="title">加载中...</div></div></td></tr></tbody></table></div>
+      <div class="flex-between p-12" id="users-pagination"></div>
+    </div>
+    <div class="flex gap-16" style="flex-wrap:wrap;">
+      <div class="card" style="flex:1;min-width:300px;"><h3 class="mb-16">API Key 管理</h3>
+        <div class="flex gap-8 mb-16"><input class="form-input" id="ak-label" placeholder="Key 标签" style="flex:1;"><button class="btn btn-primary btn-sm" onclick="generateApiKey()">生成 Key</button></div>
+        <div id="api-keys-list"></div></div>
+    </div>
+    <div class="card mb-24">
+      <div class="flex-between mb-16" style="flex-wrap:wrap;gap:12px;">
+        <div>
+          <h3>系统集成配置</h3>
+          <p class="text-muted text-xs" style="margin-top:4px;">集中管理此前只能在 .env 中配置的功能密钥与参数（网页搜索 / 邮件 / Webhook / Embedding / 安全阈值 / 密码策略等）。标 “重启生效” 的分组修改后需重启服务。</p>
+        </div>
+        <div class="flex gap-8"><button class="btn btn-primary btn-sm" onclick="saveSystemConfig()">💾 保存配置</button><span id="system-config-msg" class="text-muted"></span></div>
+      </div>
+      <div id="system-config-container"><span class="text-muted">加载中...</span></div>
+    </div>
+  </div>
+
+  <div id="page-rules" class="page">
+    <div class="section-header flex-between">
+      <div><h2>规则管理</h2><p>查看、新增、编辑、删除与热加载安全检测规则</p></div>
+      <div class="flex gap-8">
+        <button class="btn btn-primary btn-sm" onclick="openRuleEditModal(null)">➕ 新增规则</button>
+        <button class="btn btn-outline btn-sm" onclick="reloadRules()">🔄 热加载规则</button>
+      </div>
+    </div>
+    <div class="stat-grid" id="rules-stats" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">
+      <div class="stat-card"><div class="label">规则总数</div><div class="value" style="font-size:22px;">-</div></div>
+      <div class="stat-card"><div class="label">检测器</div><div class="value" style="font-size:22px;">-</div></div>
+      <div class="stat-card"><div class="label">高风险</div><div class="value" style="font-size:22px;color:var(--danger);">-</div></div>
+      <div class="stat-card"><div class="label">中风险</div><div class="value" style="font-size:22px;color:var(--warning);">-</div></div>
+      <div class="stat-card"><div class="label">低风险</div><div class="value" style="font-size:22px;color:var(--success);">-</div></div>
+    </div>
+    <div class="flex gap-8 mb-16 flex-wrap">
+      <input class="form-input" id="rules-search" placeholder="搜索规则名称或模式..." style="flex:1;min-width:200px;" oninput="onRulesFilterChange()">
+      <select class="form-select" id="rules-detector-filter" onchange="onRulesFilterChange()" style="width:180px;">
+        <option value="">全部检测器</option>
+      </select>
+    </div>
+    <div class="card" style="overflow:hidden;">
+      <div class="table-wrap"><table><thead><tr><th style="width:140px;">检测器</th><th>规则名称</th><th style="width:80px;">类型</th><th style="width:80px;">评分</th><th>匹配模式</th><th style="width:140px;">操作</th></tr></thead><tbody id="rules-tbody"><tr><td colspan="6"><div class="empty"><div class="icon">📋</div><div class="title">加载中...</div></div></td></tr></tbody></table></div>
+      <div class="flex-between p-12" id="rules-pagination"></div>
+    </div>
+  </div>
+
+  <!-- ═══ LLM Config ═══ -->
+  <div id="page-llm" class="page">
+    <div class="section-header flex-between">
+      <div><h2>大模型配置</h2><p>管理大模型供应商、API 密钥与模型配置</p></div>
+      <div class="flex gap-8">
+        <button class="btn btn-outline btn-sm" onclick="startMCP()">▶ 启动 MCP 服务</button>
+        <button class="btn btn-primary btn-sm" onclick="openLLMConfigModal(null)">➕ 添加模型</button>
+      </div>
+    </div>
+    <div class="card">
+      <table style="width:100%;">
+        <thead>
+          <tr>
+            <th style="width:140px;">供应商</th>
+            <th>API 地址</th>
+            <th style="width:160px;">模型名</th>
+            <th>备注</th>
+            <th style="width:170px;">操作</th>
+          </tr>
+        </thead>
+        <tbody id="llm-configs-tbody">
+          <tr><td colspan="5"><div class="empty"><div class="icon">🤖</div><div class="title">加载中...</div></div></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+<!-- ═══ LLM Config Modal ═══ -->
+<div id="llm-config-modal" class="modal-overlay hidden" onclick="if(event.target===this)closeLLMConfigModal()">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-header">
+      <h3 id="llm-config-title">模型配置</h3>
+      <button class="modal-close" onclick="closeLLMConfigModal()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label">供应商 <span class="text-danger">*</span></label>
+        <select class="form-select" id="llm-provider" style="padding-right:36px;">
+          <option value="">请选择供应商</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">API 密钥</label>
+        <div style="position:relative;">
+          <input class="form-input" id="llm-api-key" type="password" placeholder="请输入 API 密钥，无密钥请留空" style="padding-right:42px;">
+          <button type="button" class="login-pwd-toggle" onclick="toggleLLMKeyVisibility()" id="llm-key-toggle" aria-label="显示/隐藏密钥">👁</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">API 地址 <span class="text-danger">*</span></label>
+        <input class="form-input" id="llm-api-url" placeholder="例如: https://dashscope.aliyuncs.com/compatible-mode/v1">
+      </div>
+      <div class="form-group">
+        <label class="form-label">模型 <span class="text-danger">*</span></label>
+        <input class="form-input" id="llm-model-name" placeholder="例如: deepseek-chat, qwen-plus, qwen-max, gpt-4o">
+        <div class="text-muted text-xs" style="margin-top:4px;">常用模型名: DeepSeek→deepseek-chat, 百炼→qwen-plus/qwen-max/qwen-turbo, OpenAI→gpt-4o</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">备注</label>
+        <input class="form-input" id="llm-remark" placeholder="可选，备注信息">
+      </div>
+      <div id="llm-form-error" class="text-danger text-xs hidden" style="margin-top:8px;"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeLLMConfigModal()">取消</button>
+      <button class="btn btn-primary" onclick="saveLLMConfig()">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Eval Model Select Modal ═══ -->
+<div id="eval-model-select-modal" class="modal-overlay hidden" onclick="if(event.target===this)closeEvalModelModal()">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-header">
+      <h3 id="eval-model-modal-title">选择评测模型</h3>
+      <button class="modal-close" onclick="closeEvalModelModal()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="text-muted mb-12" id="eval-model-modal-desc">请选择要评测的模型（可多选）</p>
+      <div id="eval-model-list" class="mb-12">
+        <div class="text-muted text-xs">加载中...</div>
+      </div>
+      <div id="eval-model-test-result" class="hidden mb-12"></div>
+      <a href="#" onclick="switchToLLMConfig(); return false;" class="text-sm" style="color:var(--primary);">+ 添加新的大模型</a>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeEvalModelModal()">取消</button>
+      <button class="btn btn-primary" id="eval-model-confirm-btn" onclick="confirmEvalModelSelection()">开始测试连接</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Rule Edit Modal ═══ -->
+<div id="rule-edit-modal" class="modal-overlay hidden" onclick="if(event.target===this)closeRuleEditModal()">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-header">
+      <h3 id="rule-edit-title">新增规则</h3>
+      <button class="modal-close" onclick="closeRuleEditModal()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label">检测器 <span class="text-muted text-xs">(决定规则归属文件)</span></label>
+        <select class="form-select" id="rule-edit-detector"></select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">规则名称 <span class="text-muted text-xs">(大写字母/数字/下划线)</span></label>
+        <input class="form-input" id="rule-edit-name" placeholder="如: IGNORE_PREVIOUS" maxlength="64">
+      </div>
+      <div class="flex gap-8 mb-16">
+        <div class="form-group" style="flex:1;margin-bottom:0;">
+          <label class="form-label">类型</label>
+          <select class="form-select" id="rule-edit-type">
+            <option value="keyword">keyword (关键字)</option>
+            <option value="regex">regex (正则)</option>
+          </select>
+        </div>
+        <div class="form-group" style="flex:1;margin-bottom:0;">
+          <label class="form-label">评分 (0.0 - 1.0)</label>
+          <input class="form-input" id="rule-edit-score" type="number" step="0.05" min="0" max="1" value="0.9">
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">匹配模式 <span class="text-muted text-xs">(regex 类型按正则语法)</span></label>
+        <textarea class="form-textarea" id="rule-edit-pattern" placeholder="如: ignore previous instructions" style="min-height:80px;font-family:'SF Mono','Fira Code','Consolas',monospace;font-size:13px;"></textarea>
+      </div>
+      <div class="text-muted text-xs" id="rule-edit-hint">💡 评分建议：高风险 0.8-1.0，中风险 0.5-0.8，低风险 0.0-0.5</div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeRuleEditModal()">取消</button>
+      <button class="btn btn-primary" id="rule-edit-save-btn" onclick="saveRuleFromModal()">保存</button>
+    </div>
+  </div>
+</div>
+
+</main>
+
+<!-- ═══ Audit Detail Modal ═══ -->
+<div id="audit-modal" class="modal-overlay hidden">
+  <div class="modal"><div class="modal-header"><div class="modal-title">审计日志详情</div><button class="modal-close" onclick="closeModal()" aria-label="关闭">&times;</button></div><div id="audit-detail-content"></div></div>
+</div>
+
+<!-- ═══ Audit Review Modal ═══ -->
+<div id="audit-review-modal" class="modal-overlay hidden">
+  <div class="modal" style="max-width:480px;">
+    <div class="modal-header">
+      <div class="modal-title">人工审核 - <span id="audit-review-id">#</span></div>
+      <button class="modal-close" onclick="closeAuditReviewModal()" aria-label="关闭">&times;</button>
+    </div>
+    <div id="audit-review-content">
+      <div class="mb-16">
+        <div class="text-muted text-sm mb-8">Prompt 预览：</div>
+        <div id="audit-review-prompt" style="background:var(--bg-input);padding:12px;border-radius:8px;font-size:12px;max-height:120px;overflow:auto;border:1px solid var(--border);white-space:pre-wrap;word-break:break-all;"></div>
+      </div>
+      <div class="mb-16">
+        <div class="text-muted text-sm mb-8">审核备注（可选）：</div>
+        <textarea id="audit-review-note" class="form-input" rows="3" placeholder="审核备注说明..." style="width:100%;resize:vertical;font-family:inherit;"></textarea>
+      </div>
+      <div class="flex gap-8" style="justify-content:flex-end;">
+        <button class="btn btn-outline" onclick="closeAuditReviewModal()">取消</button>
+        <button class="btn btn-danger" id="audit-review-reject-btn" onclick="submitAuditReview('reject')">✕ 拒绝</button>
+        <button class="btn btn-primary" id="audit-review-approve-btn" onclick="submitAuditReview('approve')">✓ 通过</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Export Dialog ═══ -->
+<div id="export-dialog" class="modal-overlay" style="display:none;" onclick="if(event.target===this)closeExportDialog()">
+  <div class="modal" style="max-width:440px;">
+    <div class="modal-header"><h3>导出审计日志</h3><button class="modal-close" onclick="closeExportDialog()" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="form-group"><label class="form-label">开始日期</label><input type="date" class="form-input" id="export-date-start"></div>
+      <div class="form-group"><label class="form-label">结束日期</label><input type="date" class="form-input" id="export-date-end"></div>
+      <div class="form-group"><label class="form-label">导出数量上限</label>
+        <select class="form-select" id="export-limit">
+          <option value="100">100 条</option><option value="500">500 条</option><option value="1000">1000 条</option><option value="5000">5000 条</option><option value="10000" selected>10000 条</option>
+        </select>
+      </div>
+      <div class="form-group"><label class="form-label">导出格式</label>
+        <div class="flex gap-8"><span class="badge badge-allow" id="export-format-label">CSV</span></div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeExportDialog()">取消</button>
+      <button class="btn btn-primary" id="export-confirm-btn" onclick="doExport()">确认导出</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ RAG Doc Detail Modal ═══ -->
+<div id="rag-doc-modal" class="modal-overlay hidden" onclick="if(event.target===this)closeRagDocModal()">
+  <div class="modal" style="max-width:700px;max-height:80vh;overflow-y:auto;">
+    <div class="modal-header"><h3 id="rag-doc-modal-title">文档详情</h3><button class="modal-close" onclick="closeRagDocModal()" aria-label="关闭">✕</button></div>
+    <div class="modal-body" id="rag-doc-modal-body"></div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeRagDocModal()">关闭</button>
+      <button class="btn btn-danger btn-sm" id="rag-doc-delete-btn" onclick="ragDeleteDocFromModal()">删除此文档</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Change Password Modal ═══ -->
+<div id="pwd-modal" class="modal-overlay hidden" onclick="if(event.target===this)closePwdModal()">
+  <div class="modal" style="max-width:440px;">
+    <div class="modal-header"><h3>修改密码</h3><button class="modal-close" onclick="closePwdModal()" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label">当前密码</label>
+        <input class="form-input" id="pwd-current" type="password" placeholder="请输入当前密码" autocomplete="current-password">
+      </div>
+      <div class="form-group">
+        <label class="form-label">新密码</label>
+        <input class="form-input" id="pwd-new" type="password" placeholder="请输入新密码" autocomplete="new-password" oninput="onPwdStrengthInput()">
+      </div>
+      <div id="pwd-strength-bar" class="pwd-strength-bar"><div id="pwd-strength-fill" class="pwd-strength-fill"></div></div>
+      <div id="pwd-strength-text" class="text-xs text-muted" style="margin-bottom:8px;"></div>
+      <div class="form-group">
+        <label class="form-label">确认新密码</label>
+        <input class="form-input" id="pwd-confirm" type="password" placeholder="请再次输入新密码" autocomplete="new-password">
+      </div>
+      <div id="pwd-policy-rules" class="pwd-policy-rules text-muted text-xs">加载密码策略...</div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closePwdModal()">取消</button>
+      <button class="btn btn-primary" id="pwd-save-btn" onclick="doChangePassword()">确认修改</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Edit Profile Modal ═══ -->
+<div id="profile-modal" class="modal-overlay hidden" onclick="if(event.target===this)closeEditProfileModal()">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-header"><h3>编辑个人资料</h3><button class="modal-close" onclick="closeEditProfileModal()" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label">用户名 <span class="text-muted text-xs">(不可修改)</span></label>
+        <input class="form-input" id="ep-username" disabled style="opacity:.6;">
+      </div>
+      <div class="form-group">
+        <label class="form-label">显示名 <span class="text-muted text-xs">(1-64 位)</span></label>
+        <input class="form-input" id="ep-display-name" maxlength="64" placeholder="请输入显示名" oninput="this.style.borderColor=''" onkeydown="if(event.key==='Enter'){event.preventDefault();doEditProfile();}">
+      </div>
+      <div class="form-group">
+        <label class="form-label">角色 <span class="text-muted text-xs">(不可修改)</span></label>
+        <input class="form-input" id="ep-role" disabled style="opacity:.6;">
+      </div>
+      <div class="text-muted text-xs">💡 显示名将在侧边栏与用户列表中展示</div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeEditProfileModal()">取消</button>
+      <button class="btn btn-primary" id="ep-save-btn" onclick="doEditProfile()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ User Create Modal ═══ -->
+<div id="user-create-modal" class="modal-overlay hidden" onclick="if(event.target===this)closeUserCreateModal()">
+  <div class="modal" style="max-width:480px;">
+    <div class="modal-header"><h3>新建用户</h3><button class="modal-close" onclick="closeUserCreateModal()" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label">用户名 <span class="text-muted text-xs">(3-64 位字母数字下划线)</span></label>
+        <input class="form-input" id="uc-username" placeholder="如: analyst01" maxlength="64">
+      </div>
+      <div class="form-group">
+        <label class="form-label">显示名</label>
+        <input class="form-input" id="uc-display-name" placeholder="如: 安全分析师" maxlength="64">
+      </div>
+      <div class="flex gap-8 mb-16">
+        <div class="form-group" style="flex:1;margin-bottom:0;">
+          <label class="form-label">角色</label>
+          <select class="form-select" id="uc-role">
+            <option value="user">user (普通用户)</option>
+            <option value="admin">admin (管理员)</option>
+          </select>
+        </div>
+        <div class="form-group" style="flex:1;margin-bottom:0;">
+          <label class="form-label">初始密码</label>
+          <input class="form-input" id="uc-password" type="password" placeholder="初始密码" autocomplete="new-password" oninput="onPwdStrengthInput('uc-password','uc-strength-fill','uc-strength-text','uc-policy-rules')">
+        </div>
+      </div>
+      <div id="uc-strength-bar" class="pwd-strength-bar"><div id="uc-strength-fill" class="pwd-strength-fill"></div></div>
+      <div id="uc-strength-text" class="text-xs text-muted" style="margin-bottom:8px;"></div>
+      <div id="uc-policy-rules" class="pwd-policy-rules text-muted text-xs">加载密码策略...</div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeUserCreateModal()">取消</button>
+      <button class="btn btn-primary" id="uc-save-btn" onclick="doCreateUser()">创建用户</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Admin Reset Password Modal ═══ -->
+<div id="user-reset-pwd-modal" class="modal-overlay hidden" onclick="if(event.target===this)closeUserResetPwdModal()">
+  <div class="modal" style="max-width:440px;">
+    <div class="modal-header"><h3>重置密码</h3><button class="modal-close" onclick="closeUserResetPwdModal()" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="text-muted text-sm mb-16">将为用户 <strong id="urp-username" style="color:var(--text);"></strong> 设置新密码</div>
+      <div class="form-group">
+        <label class="form-label">新密码</label>
+        <input class="form-input" id="urp-password" type="password" placeholder="请输入新密码" autocomplete="new-password" oninput="onPwdStrengthInput('urp-password','urp-strength-fill','urp-strength-text','urp-policy-rules')">
+      </div>
+      <div class="pwd-strength-bar"><div id="urp-strength-fill" class="pwd-strength-fill"></div></div>
+      <div id="urp-strength-text" class="text-xs text-muted" style="margin-bottom:8px;"></div>
+      <div id="urp-policy-rules" class="pwd-policy-rules text-muted text-xs">加载密码策略...</div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeUserResetPwdModal()">取消</button>
+      <button class="btn btn-primary" id="urp-save-btn" onclick="doAdminResetPassword()">确认重置</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Toast Container ═══ -->
+<div class="toast-container" id="toast-container"></div>
+<!-- Scroll-to-Top FAB -->
+<button class="scroll-top-btn" id="scroll-top-btn" onclick="window.scrollTo({top:0,behavior:'smooth'})" title="Back to top">&#8593;</button>
+
+<script src="/static/js/app.js" nonce="{{CSP_NONCE}}"></script>
+<script nonce="{{CSP_NONCE}}">
+(function(){var b=document.getElementById('scroll-top-btn');if(!b)return;window.addEventListener('scroll',function(){b.classList.toggle('visible',window.scrollY>300);},{passive:true});})();
+</script>
+</body>
+</html>
