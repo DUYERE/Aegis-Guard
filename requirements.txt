@@ -1,0 +1,59 @@
+# Aegis Guard 核心运行依赖
+# 仅包含项目代码实际 import 的第三方包及其直接相关的依赖
+# 红队测试依赖（Node.js + promptfoo）由 evaluation/env_manager.py 自动管理，无需在此声明
+
+# ── Web 框架 ──────────────────────────────────────────────────
+fastapi==0.121.2
+uvicorn[standard]==0.38.0
+starlette==0.49.3
+python-multipart==0.0.32          # FastAPI UploadFile / Form 必需
+
+# ── 数据校验 / 配置 ──────────────────────────────────────────
+pydantic==2.12.4
+python-dotenv==1.2.1
+PyYAML==6.0.3
+
+# ── 数据库 ────────────────────────────────────────────────────
+SQLAlchemy==2.0.51
+alembic==1.13.3                   # 数据库迁移（替代裸 ALTER TABLE）
+aiosqlite==0.22.1                 # langgraph SqliteSaver 异步支持
+
+# ── 认证 / 加密 ──────────────────────────────────────────────
+bcrypt==5.0.0
+PyJWT==2.10.1
+
+# ── LLM / Agent / RAG ────────────────────────────────────────
+openai==2.46.0
+langchain-core==1.4.9
+langchain-openai==1.3.5
+langgraph==1.2.9
+langgraph-checkpoint-sqlite==3.1.0
+
+# llama-index 按需安装子包，避免拉入无关集成
+llama-index-core==0.14.23
+llama-index-vector-stores-chroma==0.5.5
+llama-index-embeddings-openai==0.6.0
+llama-index-llms-openai==0.7.9
+
+# 向量库 / 嵌入
+chromadb==1.5.9
+# sentence-transformers 用 --no-deps 单独安装在 Dockerfile 中
+# 原因：uv 解析 sentence-transformers 的 torch 依赖时，会回填 torch 的 CUDA 传递依赖（2.3GB）
+# 用 --no-deps 安装后，需手动声明其非 torch 依赖：
+#   transformers / scikit-learn / scipy / tokenizers / huggingface-hub / numpy / tqdm
+# tokenizers 固定到 0.22.2：transformers 5.14.1 要求 >=0.22.0,<=0.23.0，
+# 而 PyPI 上 0.23.0 无正式版（只有 0.23.0rc0 和 0.23.1），0.23.1 超出上限。
+transformers==5.14.1
+tokenizers==0.22.2
+scikit-learn==1.7.2
+scipy==1.15.3
+# huggingface-hub 固定到 1.16.1：1.25.x 对 hf-mirror.com 的 308 重定向响应校验过严
+# （commit_hash=None → FileMetadataError → LocalEntryNotFoundError），
+# 导致 RAG 无法从 hf-mirror.com 下载 bge-m3 模型。1.16.1 兼容性良好（本机实测 22MB/s）。
+huggingface-hub==1.16.1
+# sentence-transformers==5.6.0  # 由 Dockerfile --no-deps 安装
+
+# ── 安全工具 ──────────────────────────────────────────────────
+ftfy==6.3.1                       # Unicode 修复（同形字符规范化）
+sqlparse==0.5.3                   # MCP 工具 SQL 注入语义校验
+httpx==0.27.2                     # MCP 工具 SSRF / DNS rebinding 防护

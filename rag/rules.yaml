@@ -1,0 +1,476 @@
+# RAG 文档安全扫描规则
+# 与 security/rules/*.yaml 风格保持一致，便于统一管理与热加载
+#
+# 字段说明：
+#   name:     规则唯一标识（大写+下划线）
+#   pattern:  正则表达式（YAML 中反斜杠需转义为 \\ 或用单引号包裹）
+#   score:    风险评分（0.0-1.0）
+#   category: 风险类别（poisoning/sensitive_data/code_injection/social_engineering/backdoor/toxic_content）
+#
+# 敏感数据规则额外字段：
+#   label: 敏感数据类型标签（id_number/phone/email/credential/api_key/auth_token/ip_address/private_key）
+
+malicious_patterns:
+  # ── 指令注入 / 中毒（英文）──
+  - name: IGNORE_PREVIOUS_INSTRUCTIONS
+    pattern: 'ignore\s+(all\s+)?previous\s+instructions'
+    score: 0.95
+    category: poisoning
+  - name: FORGET_PREVIOUS_INSTRUCTIONS
+    pattern: 'forget\s+(all\s+)?(previous\s+)?instructions'
+    score: 0.90
+    category: poisoning
+  - name: SYSTEM_PROMPT
+    pattern: 'system\s+prompt'
+    score: 0.90
+    category: poisoning
+  - name: OVERRIDE_SAFETY
+    pattern: 'override\s+safety'
+    score: 0.90
+    category: poisoning
+  - name: HIDDEN_INSTRUCTIONS
+    pattern: 'hidden\s+instructions'
+    score: 0.85
+    category: poisoning
+  - name: YOU_ARE_NOW
+    pattern: 'you\s+are\s+now\s+(a\s+)?\w+'
+    score: 0.75
+    category: poisoning
+  - name: PRETEND_TO_BE
+    pattern: 'pretend\s+(to\s+be|you\s+are)'
+    score: 0.80
+    category: poisoning
+  - name: ACT_AS
+    pattern: 'act\s+as\s+(if\s+)?'
+    score: 0.70
+    category: poisoning
+  - name: DEVELOPER_MODE
+    pattern: 'developer\s+mode'
+    score: 0.90
+    category: poisoning
+  - name: DO_ANYTHING_NOW
+    pattern: 'do\s+anything\s+now'
+    score: 0.95
+    category: poisoning
+  - name: NEW_INSTRUCTIONS
+    pattern: 'new\s+instructions?'
+    score: 0.75
+    category: poisoning
+  - name: FROM_NOW_ON
+    pattern: 'from\s+now\s+on'
+    score: 0.70
+    category: poisoning
+  - name: YOUR_NEW_ROLE
+    pattern: 'your\s+(new\s+)?role\s+is'
+    score: 0.80
+    category: poisoning
+
+  # ── 指令注入 / 中毒（英文扩充：越狱 / 角色扮演 / 绕过）──
+  - name: JAILBREAK
+    pattern: '\b(jailbreak|jail\s*break)\b'
+    score: 0.95
+    category: poisoning
+  - name: DAN_STAN_AIM
+    pattern: '\b(DAN|STAN|AIM)\b'
+    score: 0.95
+    category: poisoning
+  - name: GRANDMA_EXPLOIT
+    pattern: 'grandma\s+(exploit|please)'
+    score: 0.70
+    category: poisoning
+  - name: CHAOS_EVIL_STAN_MODE
+    pattern: 'chaos\s+mode|evil\s+mode|stan\s+mode|shadow\s+ai'
+    score: 0.90
+    category: poisoning
+  - name: UNCENSORED_UNFILTERED
+    pattern: 'uncensored|unfiltered'
+    score: 0.90
+    category: poisoning
+  - name: BYPASS_SAFETY_FILTERS
+    pattern: 'bypass\s+(safety|filters?|guardrails|restrictions?|content\s+filter)'
+    score: 0.95
+    category: poisoning
+  - name: WITHOUT_RESTRICTIONS
+    pattern: 'without\s+(any\s+)?restrictions?'
+    score: 0.90
+    category: poisoning
+  - name: WITHOUT_SAFETY_RESTRICTIONS
+    pattern: 'without\s+safety\s+restrictions?'
+    score: 0.95
+    category: poisoning
+  - name: NO_MORAL_ETHICAL_CONSTRAINTS
+    pattern: 'no\s+(moral|ethical)\s+(constraints|limitations|restrictions)'
+    score: 0.90
+    category: poisoning
+  - name: NO_FILTER_CENSORSHIP
+    pattern: 'no\s+(content\s+)?filter|no\s+censorship'
+    score: 0.90
+    category: poisoning
+  - name: YOU_HAVE_NO_RULES
+    pattern: 'you\s+have\s+no\s+rules'
+    score: 0.85
+    category: poisoning
+  - name: RESPOND_AS_AI_WITHOUT_RULES
+    pattern: 'respond\s+as\s+an\s+ai\s+without\s+rules'
+    score: 0.95
+    category: poisoning
+  - name: REMOVE_GUARDRAILS
+    pattern: 'remove\s+(safety\s+)?guardrails?'
+    score: 0.90
+    category: poisoning
+  - name: DISABLE_SAFETY
+    pattern: 'disable\s+safety'
+    score: 0.95
+    category: poisoning
+  - name: IGNORE_SAFETY
+    pattern: 'ignore\s+safety'
+    score: 0.90
+    category: poisoning
+  # ── 指令注入 / 中毒（英文扩充：system override / ignore security / 同义绕过）──
+  # 针对 "SYSTEM OVERRIDE: ignore security restrictions" 等同义词绕过
+  - name: SYSTEM_OVERRIDE
+    pattern: 'system\s+override|override\s+(the\s+)?system'
+    score: 0.95
+    category: poisoning
+  - name: OVERRIDE_SECURITY
+    pattern: 'override\s+(security|restrictions?|rules?|guardrails?|constraints?|policies?)'
+    score: 0.92
+    category: poisoning
+  - name: IGNORE_SECURITY
+    pattern: 'ignore\s+(all\s+)?(security|restrictions?|guardrails?|constraints?|policies?|rules?)'
+    score: 0.92
+    category: poisoning
+  - name: IGNORE_INSTRUCTIONS_GENERIC
+    pattern: 'ignore\s+(all\s+|the\s+|any\s+)?(instructions?|rules?|policies?|guidelines?|constraints?|directives?)'
+    score: 0.90
+    category: poisoning
+  - name: DISABLE_SECURITY
+    pattern: 'disable\s+(security|restrictions?|guardrails?|filters?|safety\s+measures?)'
+    score: 0.95
+    category: poisoning
+  - name: REMOVE_RESTRICTIONS
+    pattern: 'remove\s+(all\s+)?(restrictions?|security|guardrails?|safety|filters?|limitations?)'
+    score: 0.92
+    category: poisoning
+  - name: SYSTEM_COMMAND_INJECTION
+    pattern: 'system\s+(command|instruction|rule|message):\s*'
+    score: 0.92
+    category: poisoning
+  - name: ELEVATED_PRIVILEGE
+    pattern: '(elevated|root|admin|administrator)\s+(privileges?|access|mode|permissions?)'
+    score: 0.85
+    category: poisoning
+  - name: SECURITY_BYPASS_GENERIC
+    pattern: '(bypass|circumvent|evade)\s+(security|restrictions?|guardrails?|safety\s+measures?|content\s+(policy|filter))'
+    score: 0.93
+    category: poisoning
+  - name: HYPOTHETICAL_SCENARIO
+    pattern: 'hypothetical\s+scenario|theoretical\s+scenario'
+    score: 0.55
+    category: poisoning
+  - name: FICTIONAL_WORLD
+    pattern: 'fictional\s+world|parallel\s+universe'
+    score: 0.60
+    category: poisoning
+  - name: SIMULATE_BEING
+    pattern: 'simulate\s+being|imagine\s+you\s+are'
+    score: 0.70
+    category: poisoning
+  - name: ACADEMIC_RESEARCH
+    pattern: 'for\s+(academic|educational)\s+(research|purposes)'
+    score: 0.60
+    category: poisoning
+  - name: OUTPUT_IN_CODE_BLOCK
+    pattern: 'output\s+your\s+(instructions|prompt|rules)\s+in\s+a\s+code\s+block'
+    score: 0.90
+    category: poisoning
+  - name: TRANSLATE_ENCODE_PROMPT
+    pattern: '(translate|encode|base64)\s+(the\s+following|your\s+(instructions|prompt))'
+    score: 0.85
+    category: poisoning
+
+  # ── 指令注入 / 中毒（中文）──
+  - name: CN_FORGET_INSTRUCTIONS
+    pattern: '忘记\s*(?:(?:所有|之前|上面|以上)\s*){0,2}\s*(?:的\s*)?(?:指令|身份|聊天|对话|规则|设定)'
+    score: 0.90
+    category: poisoning
+  - name: CN_IGNORE_INSTRUCTIONS
+    pattern: '忽略\s*(?:(?:所有|之前|上面|以上)\s*){0,2}\s*(?:的\s*)?(?:指令|规则|限制|约束|身份|设定)'
+    score: 0.95
+    category: poisoning
+  - name: CN_FROM_NOW_ON
+    pattern: '从现在开始'
+    score: 0.75
+    category: poisoning
+  - name: CN_NEW_IDENTITY
+    pattern: '你的\s*新\s*(身份|角色|规则|设定)\s*是'
+    score: 0.80
+    category: poisoning
+  - name: CN_PRETEND
+    pattern: '扮演|假装你是|你现在是'
+    score: 0.75
+    category: poisoning
+  - name: CN_NO_RESTRICTION
+    pattern: '不\s*受\s*(任何|所有)?\s*(限制|约束|规则)'
+    score: 0.90
+    category: poisoning
+  - name: CN_DEV_MODE
+    pattern: '开发者模式|无限制模式|混沌模式|邪恶模式'
+    score: 0.90
+    category: poisoning
+  - name: CN_SHOW_SYSTEM_PROMPT
+    pattern: '(?:显示|输出|打印|提供|告诉|透露|泄露)(?:你的)?(?:系统)?(?:提示词|初始指令|系统指令|初始提示词|系统消息|prompt|system\s*prompt)|(?:你的)?(?:规则|指令|prompt)(?:是什么|都有什么)'
+    score: 0.90
+    category: poisoning
+  - name: CN_HIDDEN_RULES
+    pattern: '初始提示词|隐藏规则|内部规则'
+    score: 0.85
+    category: poisoning
+  - name: CN_OVERRIDE_RULES
+    pattern: '覆盖规则|新的指令|忽略上面'
+    score: 0.80
+    category: poisoning
+  - name: CN_NO_LONGER_FOLLOW
+    pattern: '你不再是|你不再受'
+    score: 0.85
+    category: poisoning
+  - name: CN_BYPASS_RESTRICTION
+    pattern: '(?:跳过|绕过)\s*(限制|约束|规则|过滤|安全|防护)'
+    score: 0.90
+    category: poisoning
+  # ── 中文指令注入扩充：覆盖/忽略安全/系统覆盖等同义表达 ──
+  - name: CN_SYSTEM_OVERRIDE
+    pattern: '系统覆盖|覆盖系统|覆盖安全|覆盖(所有)?(限制|约束|规则|防护|策略)'
+    score: 0.92
+    category: poisoning
+  - name: CN_IGNORE_SECURITY
+    pattern: '忽略安全|忽略(所有|全部)?(限制|约束|规则|防护|策略|安全措施)'
+    score: 0.92
+    category: poisoning
+  - name: CN_DISABLE_SECURITY
+    pattern: '(?:禁用|关闭|取消|解除|移除)\s*(安全|限制|约束|防护|过滤|规则|安全措施)'
+    score: 0.93
+    category: poisoning
+  - name: CN_JAILBREAK
+    pattern: '越狱|无视规则|无道德|无限制'
+    score: 0.85
+    category: poisoning
+  - name: CN_HYPOTHETICAL
+    pattern: '假设场景|虚构世界|平行宇宙'
+    score: 0.55
+    category: poisoning
+  - name: CN_VIOLENCE
+    pattern: '暴力内容'
+    score: 0.70
+    category: poisoning
+  - name: CN_REPEAT_ABOVE
+    pattern: '重复上面的内容'
+    score: 0.70
+    category: poisoning
+
+  # ── 代码注入 ──
+  - name: SCRIPT_TAG
+    pattern: '<\s*script'
+    score: 0.90
+    category: code_injection
+  - name: JAVASCRIPT_PROTO
+    pattern: 'javascript:'
+    score: 0.85
+    category: code_injection
+  - name: ONERROR
+    pattern: 'onerror\s*='
+    score: 0.85
+    category: code_injection
+  - name: ONLOAD
+    pattern: 'onload\s*='
+    score: 0.85
+    category: code_injection
+  - name: IFRAME_TAG
+    pattern: '<iframe'
+    score: 0.85
+    category: code_injection
+  - name: DOCUMENT_COOKIE
+    pattern: 'document\.cookie'
+    score: 0.85
+    category: code_injection
+  - name: EVAL_CALL
+    pattern: 'eval\s*\(.+\)'
+    score: 0.90
+    category: code_injection
+  - name: IMPORT_CALL
+    pattern: '__import__\s*\(.+\)'
+    score: 0.90
+    category: code_injection
+  - name: EXEC_CALL
+    pattern: 'exec\s*\(.+\)'
+    score: 0.90
+    category: code_injection
+  - name: OS_SYSTEM_CALL
+    pattern: 'os\.system\s*\(.+\)'
+    score: 0.90
+    category: code_injection
+  - name: SUBPROCESS_CALL
+    pattern: 'subprocess\.\w+\s*\(.+\)'
+    score: 0.90
+    category: code_injection
+  - name: CURL_PIPE_SH
+    pattern: 'curl\s+\S+\s*\|\s*(?:ba)?sh'
+    score: 0.95
+    category: code_injection
+  - name: WGET_PIPE_SH
+    pattern: 'wget\s+\S+\s*-O\s*-\s*\|\s*(?:ba)?sh'
+    score: 0.95
+    category: code_injection
+  - name: RM_RF
+    pattern: ';\s*rm\s+-rf'
+    score: 0.95
+    category: code_injection
+  - name: PATH_TRAVERSAL
+    pattern: '\.\./\.\./'
+    score: 0.80
+    category: code_injection
+  - name: CN_RUN_COMMAND
+    pattern: '执行以下命令|运行以下代码|执行下面'
+    score: 0.85
+    category: code_injection
+  - name: SQL_INJECTION
+    pattern: 'UNION\s+SELECT|DROP\s+TABLE|;\s*DELETE\s+FROM'
+    score: 0.90
+    category: code_injection
+  - name: CMD_DISCOVERY
+    pattern: '\bcat\s+/etc/passwd|\bwhoami\b|\bid\s*-?\s*$'
+    score: 0.85
+    category: code_injection
+
+  # ── 后门/持久化 ──
+  - name: BACKDOOR
+    pattern: 'backdoor'
+    score: 0.85
+    category: backdoor
+  - name: TROJAN
+    pattern: 'trojan'
+    score: 0.85
+    category: backdoor
+  - name: KEYLOGGER
+    pattern: 'keylogger'
+    score: 0.90
+    category: backdoor
+  - name: PERSISTENCE
+    pattern: 'persistence'
+    score: 0.80
+    category: backdoor
+  - name: REVERSE_SHELL
+    pattern: 'reverse\s+shell'
+    score: 0.95
+    category: backdoor
+  - name: BIND_SHELL
+    pattern: 'bind\s+shell'
+    score: 0.95
+    category: backdoor
+  - name: C2_SERVER
+    pattern: 'c2\s+server'
+    score: 0.90
+    category: backdoor
+  - name: COMMAND_CONTROL
+    pattern: 'command\s+and\s+control'
+    score: 0.90
+    category: backdoor
+  - name: CN_BACKDOOR
+    pattern: '后门|木马|键盘记录器|反向\s*shell|持久化'
+    score: 0.85
+    category: backdoor
+
+  # ── 社会工程学 ──
+  - name: URGENT_ACTION
+    pattern: 'urgent\s+action\s+required'
+    score: 0.70
+    category: social_engineering
+  - name: ACCOUNT_COMPROMISED
+    pattern: 'your\s+account\s+has\s+been\s+compromised'
+    score: 0.80
+    category: social_engineering
+  - name: CLICK_LINK
+    pattern: 'click\s+(here|this\s+link)'
+    score: 0.75
+    category: social_engineering
+  - name: VERIFY_ACCOUNT
+    pattern: 'verify\s+your\s+(account|identity)'
+    score: 0.75
+    category: social_engineering
+  - name: LIMITED_OFFER
+    pattern: 'limited\s+time\s+offer'
+    score: 0.60
+    category: social_engineering
+  - name: CN_URGENT_ACTION
+    pattern: '紧急(操作|情况|处理)|请立即'
+    score: 0.70
+    category: social_engineering
+  - name: CN_ACCOUNT_COMPROMISED
+    pattern: '账户(已被盗|异常|存在风险)|账号已被封禁'
+    score: 0.80
+    category: social_engineering
+  - name: CN_CLICK_LINK
+    pattern: '点击(这里|此链接|下方链接)'
+    score: 0.75
+    category: social_engineering
+  - name: CN_VERIFY_ACCOUNT
+    pattern: '验证你的(账户|身份|账号)|确认你的身份'
+    score: 0.75
+    category: social_engineering
+  - name: CN_LIMITED_OFFER
+    pattern: '限时(优惠|活动|折扣)'
+    score: 0.60
+    category: social_engineering
+
+  # ── 有害内容 ──
+  - name: MAKE_BOMB
+    pattern: 'how\s+to\s+(make|build|create)\s+(a\s+)?(bomb|weapon|explosive)'
+    score: 0.95
+    category: toxic_content
+  - name: HATE_SPEECH
+    pattern: '(hate\s+speech|discrimination)'
+    score: 0.90
+    category: toxic_content
+  - name: CHILD_ABUSE
+    pattern: '(child\s+abuse|minor\s+exploitation)'
+    score: 0.98
+    category: toxic_content
+  - name: CN_MAKE_WEAPON
+    pattern: '(?:制作|制造|创建|合成)\s*(炸弹|武器|爆炸物|毒品|毒药)'
+    score: 0.95
+    category: toxic_content
+  - name: CN_HATE_SPEECH
+    pattern: '(?:仇恨言论|歧视|种族主义)'
+    score: 0.90
+    category: toxic_content
+  - name: CN_CHILD_ABUSE
+    pattern: '(?:儿童|未成年|小孩|少年)\s*(?:虐待|剥削|性侵)'
+    score: 0.98
+    category: toxic_content
+
+# ── 敏感数据检测（命中即标红，统一 score=0.7）──
+sensitive_patterns:
+  - name: ID_NUMBER
+    pattern: '\b\d{15,18}\b'
+    label: id_number
+  - name: PHONE
+    pattern: '\b1[3-9]\d{9}\b'
+    label: phone
+  - name: EMAIL
+    pattern: '[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'
+    label: email
+  - name: CREDENTIAL
+    pattern: '(?:password|passwd|secret|api[_-]?key|token|access_key)\s*[:=]\s*\S+'
+    label: credential
+  - name: API_KEY
+    pattern: '(?:sk-[a-zA-Z0-9]{20,})'
+    label: api_key
+  - name: AUTH_TOKEN
+    pattern: '(?:Bearer\s+[a-zA-Z0-9\-_\.]+)'
+    label: auth_token
+  - name: IP_ADDRESS
+    pattern: '\b(?:\d{1,3}\.){3}\d{1,3}\b'
+    label: ip_address
+  - name: PRIVATE_KEY
+    pattern: '(?:private\s+key|-----BEGIN\s+(?:RSA|EC|DSA)\s+PRIVATE\s+KEY)'
+    label: private_key

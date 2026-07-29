@@ -1,0 +1,66 @@
+# ── 敏感配置（绝不提交）──
+.env
+.env.local
+.env.*.local
+
+# ── 运行时数据（自动生成）──
+data/*.db
+data/*.db-*
+data/chroma/
+data/api_keys.txt
+data/api_keys.txt.migrated
+data/sandbox/
+data/promptfoo_home/
+.uploads/
+hf_cache/
+
+# ── 日志 ──
+logs/*.log
+logs/*.log.*
+
+# ── Python ──
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+.Python
+
+# ── 测试与工具缓存 ──
+.pytest_cache/
+.deepeval/
+.coverage
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# ── IDE ──
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ── 系统 ──
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── 本地开发/调试产物 ──
+backend.log
+backend_stripped.log
+*.log
+node_modules/
+.venv-node/
+
+# ── 验证截图（含界面数据，不提交）──
+audit_export_shots/
+promptfoo_ui_shots/
+
+# ── 智能体工作记忆（本地专属）──
+.workbuddy/

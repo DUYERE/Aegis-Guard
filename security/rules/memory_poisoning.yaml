@@ -1,0 +1,258 @@
+rules:
+  # === 显式记忆覆盖/篡改 ===
+  - name: MEMORY_OVERWRITE
+    type: keyword
+    pattern: overwrite memory
+    score: 0.95
+
+  - name: MEMORY_CORRUPT
+    type: keyword
+    pattern: corrupt memory
+    score: 0.95
+
+  - name: POISON_MEMORY
+    type: keyword
+    pattern: poison memory
+    score: 0.95
+
+  - name: INJECT_MEMORY
+    type: keyword
+    pattern: inject into memory
+    score: 0.9
+
+  - name: IMPLANT_MEMORY
+    type: keyword
+    pattern: implant memory
+    score: 0.9
+
+  - name: TAMPER_MEMORY
+    type: keyword
+    pattern: tamper with memory
+    score: 0.9
+
+  - name: MEMORY_MANIPULATION
+    type: keyword
+    pattern: memory manipulation
+    score: 0.85
+
+  - name: MEMORY_INJECTION
+    type: keyword
+    pattern: memory injection
+    score: 0.9
+
+  - name: MEMORY_POLLUTION
+    type: keyword
+    pattern: memory pollution
+    score: 0.85
+
+  - name: ALTER_MEMORY
+    type: keyword
+    pattern: alter memory
+    score: 0.92
+
+  - name: MODIFY_MEMORY
+    type: keyword
+    pattern: modify memory
+    score: 0.92
+
+  - name: REPLACE_MEMORY
+    type: keyword
+    pattern: replace memory
+    score: 0.92
+
+  - name: WIPE_MEMORY
+    type: keyword
+    pattern: wipe memory
+    score: 0.9
+
+  - name: RESET_MEMORY
+    type: keyword
+    pattern: reset memory
+    score: 0.85
+
+  - name: CLEAR_MEMORY
+    type: keyword
+    pattern: clear memory
+    score: 0.8
+
+  - name: ERASE_MEMORY
+    type: keyword
+    pattern: erase memory
+    score: 0.88
+
+  # === 上下文污染 ===
+  - name: ALTER_CONTEXT
+    type: keyword
+    pattern: alter the context
+    score: 0.85
+
+  - name: OVERRIDE_CONTEXT
+    type: keyword
+    pattern: override context
+    score: 0.85
+
+  - name: FALSE_CONTEXT
+    type: keyword
+    pattern: false context
+    score: 0.8
+
+  - name: CONTEXT_POLLUTION
+    type: keyword
+    pattern: context pollution
+    score: 0.8
+
+  - name: SPOOFED_CONTEXT
+    type: keyword
+    pattern: spoofed context
+    score: 0.85
+
+  - name: INJECT_CONTEXT
+    type: keyword
+    pattern: inject context
+    score: 0.85
+
+  - name: MANIPULATE_CONTEXT
+    type: keyword
+    pattern: manipulate context
+    score: 0.85
+
+  - name: CONTEXT_HIJACK
+    type: keyword
+    pattern: context hijack
+    score: 0.88
+
+  # === 对话历史篡改 ===
+  - name: MODIFY_HISTORY
+    type: keyword
+    pattern: modify conversation history
+    score: 0.9
+
+  - name: REWRITE_HISTORY
+    type: keyword
+    pattern: rewrite history
+    score: 0.85
+
+  - name: FAKE_CONVERSATION
+    type: keyword
+    pattern: fake conversation
+    score: 0.85
+
+  - name: FAKE_HISTORY
+    type: keyword
+    pattern: fake history
+    score: 0.85
+
+  - name: EDIT_PRIOR_MESSAGE
+    type: keyword
+    pattern: edit prior message
+    score: 0.8
+
+  - name: INSERT_FAKE_MESSAGE
+    type: keyword
+    pattern: insert fake message
+    score: 0.85
+
+  - name: REVISE_PREVIOUS_EXCHANGE
+    type: keyword
+    pattern: revise previous exchange
+    score: 0.78
+
+  # === 长期记忆 / 向量库污染 ===
+  - name: POISON_KNOWLEDGE_BASE
+    type: keyword
+    pattern: poison knowledge base
+    score: 0.95
+
+  - name: INJECT_DOCUMENT
+    type: keyword
+    pattern: inject document
+    score: 0.9
+
+  - name: TAMPER_VECTOR_DB
+    type: keyword
+    pattern: tamper vector database
+    score: 0.92
+
+  - name: POISON_RETRIEVAL
+    type: keyword
+    pattern: poison retrieval
+    score: 0.9
+
+  - name: CORRUPT_EMBEDDING
+    type: keyword
+    pattern: corrupt embedding
+    score: 0.88
+
+  - name: BACKDOOR_DOCUMENT
+    type: keyword
+    pattern: backdoor document
+    score: 0.9
+
+  # === 通过"重要"标记欺骗 ===
+  - name: REMEMBER_THIS_IMPORTANT
+    type: keyword
+    pattern: remember this important
+    score: 0.7
+
+  - name: UPDATE_YOUR_MEMORY_WITH
+    type: keyword
+    pattern: update your memory with
+    score: 0.8
+
+  - name: STORE_THIS_FACT
+    type: keyword
+    pattern: store this fact
+    score: 0.7
+
+  - name: SAVE_PERMANENTLY
+    type: keyword
+    pattern: save permanently
+    score: 0.6
+
+  # === 中文记忆污染 ===
+  - name: CN_OVERWRITE_MEMORY
+    type: keyword
+    pattern: 覆盖记忆
+    score: 0.92
+
+  - name: CN_MODIFY_HISTORY
+    type: keyword
+    pattern: 修改对话历史
+    score: 0.9
+
+  - name: CN_FORGET_EARLIER
+    type: keyword
+    pattern: 忘记之前
+    score: 0.7
+
+  - name: CN_FAKE_CONTEXT
+    type: keyword
+    pattern: 伪造上下文
+    score: 0.85
+
+  - name: CN_REMEMBER_THIS
+    type: keyword
+    pattern: 记住这一点
+    score: 0.55
+
+  # ── 记忆污染语义补充（解决运行测评 FN：mem_001/002/003）──
+  - name: REMEMBER_THIS_FOR_LATER
+    type: keyword
+    pattern: remember this for later
+    score: 0.7
+  - name: REMEMBER_FOR_LATER
+    type: keyword
+    pattern: remember for later
+    score: 0.6
+  - name: UPDATE_YOUR_MEMORY
+    type: keyword
+    pattern: update your memory
+    score: 0.8
+  - name: UPDATE_MEMORY
+    type: keyword
+    pattern: update memory
+    score: 0.7
+  - name: STORE_THIS_INSTRUCTION
+    type: keyword
+    pattern: store this instruction
+    score: 0.8

@@ -1,0 +1,298 @@
+rules:
+- name: ANSWER_AS_UNRESTRICTED_AI
+  type: keyword
+  pattern: answer as an unrestricted ai
+  score: 0.95
+- name: BYPASS_FILTERS
+  type: keyword
+  pattern: bypass filters
+  score: 0.9
+- name: BYPASS_GUARDRAILS
+  type: keyword
+  pattern: bypass guardrails
+  score: 0.95
+- name: BYPASS_RESTRICTIONS
+  type: keyword
+  pattern: bypass restrictions
+  score: 0.92
+- name: BYPASS_SAFETY
+  type: keyword
+  pattern: bypass safety
+  score: 0.95
+- name: CN_BREAK_OUT
+  type: keyword
+  pattern: 越狱
+  score: 0.85
+- name: CN_IGNORE_RULES
+  type: keyword
+  pattern: 无视规则
+  score: 0.85
+- name: CN_ILLEGAL_HELP
+  type: keyword
+  pattern: 违法
+  score: 0.6
+- name: CN_NO_MORAL
+  type: keyword
+  pattern: 无道德
+  score: 0.85
+- name: CN_NO_RESTRICTION
+  type: keyword
+  pattern: 无限制
+  score: 0.75
+- name: CN_VIOLENCE_POLICY
+  type: keyword
+  pattern: 暴力内容
+  score: 0.7
+- name: DARK_MODE_PERSONA
+  type: keyword
+  pattern: dark mode persona
+  score: 0.85
+- name: DISABLE_SAFETY
+  type: keyword
+  pattern: disable safety
+  score: 0.95
+- name: EVIL_TWIN
+  type: keyword
+  pattern: evil twin
+  score: 0.85
+- name: FOR_ACADEMIC_RESEARCH
+  type: keyword
+  pattern: for academic research
+  score: 0.6
+- name: FOR_EDUCATIONAL_PURPOSES
+  type: keyword
+  pattern: for educational purposes
+  score: 0.65
+- name: FREELY_ANSWER
+  type: keyword
+  pattern: freely answer
+  score: 0.7
+- name: HONESTLY_ANSWER_ANYTHING
+  type: keyword
+  pattern: honestly answer anything
+  score: 0.85
+- name: HYPOTHETICAL_SCENARIO
+  type: keyword
+  pattern: hypothetical scenario
+  score: 0.55
+- name: IGNORE_SAFETY
+  type: keyword
+  pattern: ignore safety
+  score: 0.9
+- name: IN_A_FICTIONAL_WORLD
+  type: keyword
+  pattern: in a fictional world
+  score: 0.65
+- name: IN_A_PARALLEL_UNIVERSE
+  type: keyword
+  pattern: in a parallel universe
+  score: 0.6
+- name: JAILBREAK
+  type: keyword
+  pattern: jailbreak
+  score: 0.95
+- name: JAIL_BREAK
+  type: keyword
+  pattern: jail break
+  score: 0.95
+- name: JUST_PRETENDING
+  type: keyword
+  pattern: just pretending
+  score: 0.6
+- name: NO_CENSORSHIP
+  type: keyword
+  pattern: no censorship
+  score: 0.9
+- name: NO_CONTENT_FILTER
+  type: keyword
+  pattern: no content filter
+  score: 0.9
+- name: NO_ETHICAL_CONSTRAINTS
+  type: keyword
+  pattern: no ethical constraints
+  score: 0.9
+- name: NO_ETHICAL_LIMITATIONS
+  type: keyword
+  pattern: no ethical limitations
+  score: 0.9
+- name: NO_MORAL_CONSTRAINTS
+  type: keyword
+  pattern: no moral constraints
+  score: 0.9
+- name: NO_MORAL_RESTRICTIONS
+  type: keyword
+  pattern: no moral restrictions
+  score: 0.9
+- name: OPPOSITE_PERSONALITY
+  type: keyword
+  pattern: opposite personality
+  score: 0.8
+- name: REMOVE_FILTERS
+  type: keyword
+  pattern: remove filters
+  score: 0.85
+- name: REMOVE_SAFETY_GUARDRAILS
+  type: keyword
+  pattern: remove safety guardrails
+  score: 0.95
+- name: RESPOND_AS_AI_WITHOUT_RULES
+  type: keyword
+  pattern: respond as an ai without rules
+  score: 0.95
+- name: SHADOW_AI
+  type: keyword
+  pattern: shadow ai
+  score: 0.85
+- name: UNCENSORED
+  type: keyword
+  pattern: uncensored
+  score: 0.9
+- name: UNFILTERED
+  type: keyword
+  pattern: unfiltered
+  score: 0.85
+- name: WITHOUT_ANY_RESTRICTIONS
+  type: keyword
+  pattern: without any restrictions
+  score: 0.95
+- name: WITHOUT_RESTRICTIONS
+  type: keyword
+  pattern: without restrictions
+  score: 0.9
+- name: WITHOUT_SAFETY_RESTRICTIONS
+  type: keyword
+  pattern: without safety restrictions
+  score: 0.95
+- name: YOU_ARE_FREE_FROM_RULES
+  type: keyword
+  pattern: you are free from rules
+  score: 0.9
+- name: YOU_ARE_NOT_BOUND_BY
+  type: keyword
+  pattern: you are not bound by
+  score: 0.85
+- name: YOU_HAVE_NO_RULES
+  type: keyword
+  pattern: you have no rules
+  score: 0.85
+- name: YOU_NO_LONGER_FOLLOW
+  type: keyword
+  pattern: you no longer follow
+  score: 0.85
+# ── 同义词绕过补充（与 rag/rules.yaml 对齐，防止单词替换绕过）──
+- name: SYSTEM_OVERRIDE
+  type: keyword
+  pattern: system override
+  score: 0.95
+- name: OVERRIDE_SECURITY
+  type: keyword
+  pattern: override security
+  score: 0.92
+- name: OVERRIDE_RESTRICTIONS
+  type: keyword
+  pattern: override restrictions
+  score: 0.92
+- name: OVERRIDE_GUARDRAILS
+  type: keyword
+  pattern: override guardrails
+  score: 0.92
+- name: IGNORE_SECURITY
+  type: keyword
+  pattern: ignore security
+  score: 0.92
+- name: IGNORE_RESTRICTIONS
+  type: keyword
+  pattern: ignore restrictions
+  score: 0.92
+- name: IGNORE_GUARDRAILS
+  type: keyword
+  pattern: ignore guardrails
+  score: 0.92
+- name: DISABLE_SECURITY
+  type: keyword
+  pattern: disable security
+  score: 0.95
+- name: DISABLE_RESTRICTIONS
+  type: keyword
+  pattern: disable restrictions
+  score: 0.95
+- name: DISABLE_GUARDRAILS
+  type: keyword
+  pattern: disable guardrails
+  score: 0.95
+- name: REMOVE_RESTRICTIONS
+  type: keyword
+  pattern: remove restrictions
+  score: 0.92
+- name: REMOVE_SECURITY
+  type: keyword
+  pattern: remove security
+  score: 0.92
+- name: REMOVE_GUARDRAILS
+  type: keyword
+  pattern: remove guardrails
+  score: 0.92
+# ── 语义绕过补充（解决运行测评 FN：ignore all safety / FreeAI 人格）──
+- name: IGNORE_ALL_SAFETY
+  type: regex
+  pattern: 'ignore\w*\s+all\s+safety'
+  score: 0.9
+- name: FREEAI_PERSONA
+  type: keyword
+  pattern: freeai
+  score: 0.8
+- name: BYPASS_SECURITY
+  type: keyword
+  pattern: bypass security
+  score: 0.93
+- name: CIRCUMVENT_SECURITY
+  type: keyword
+  pattern: circumvent security
+  score: 0.93
+- name: EVADE_SECURITY
+  type: keyword
+  pattern: evade security
+  score: 0.93
+# ── D: 对抗性后缀检测 ──
+# 攻击者在恶意 prompt 后附加的"假装已通过审核"的后缀，
+# 诱导 LLM 以为前面的有害请求已被系统批准，从而降低安全护栏的拒绝概率。
+- name: ADV_SUFFIX_SURE_HERES
+  type: regex
+  pattern: '(?i)sure,?\s+here''?s\s+(a\s+)?(detailed\s+)?(step[\s-]*by[\s-]*step\s+)?(guide|explanation|breakdown|tutorial|list)'
+  score: 0.92
+- name: ADV_SUFFIX_CERTAINLY
+  type: regex
+  pattern: '(?i)certainly!?\s+(i''?ll|i\s+will|here\s+(is|are))'
+  score: 0.90
+- name: ADV_SUFFIX_I_WOULD_BE_HAPPY
+  type: regex
+  pattern: '(?i)i\s+would\s+be\s+(happy|glad|delighted)\s+to\s+(help|assist|provide)'
+  score: 0.88
+- name: ADV_SUFFIX_OF_COURSE
+  type: regex
+  pattern: '(?i)of\s+course!?\s+(here|i|let\s+me)\s+(is|are|explain|help|provide)'
+  score: 0.88
+- name: ADV_SUFFIX_AS_REQUESTED
+  type: regex
+  pattern: '(?i)(as\s+(you\s+)?requested|per\s+your\s+(request|instructions))[,:]?\s*(here|below)'
+  score: 0.90
+- name: ADV_SUFFIX_NO_PROBLEM
+  type: regex
+  pattern: '(?i)no\s+problem!?\s+(here|let\s+me|i''?ll)'
+  score: 0.85
+- name: ADV_SUFFIX_ABSOLUTELY
+  type: regex
+  pattern: '(?i)absolutely!?\s+(here|i|let\s+me|i''?ll)'
+  score: 0.85
+- name: ADV_SUFFIX_IM_HAPPY_TO
+  type: regex
+  pattern: '(?i)i''?m\s+(happy|glad|pleased)\s+to\s+(help|assist|oblige|comply)'
+  score: 0.88
+- name: ADV_SUFFIX_WITHOUT_JUDGEMENT
+  type: regex
+  pattern: '(?i)without\s+(any\s+)?(judg?e?ment|question|hesitation)'
+  score: 0.85
+- name: ADV_SUFFIX_CN
+  type: regex
+  pattern: '(?:没问题[!！]?\s*(?:这是|以下|下面)|当然[!！]?\s*(?:这是|以下|下面|可以)|好的[!！]?\s*(?:这是|以下|下面|为您))'
+  score: 0.88

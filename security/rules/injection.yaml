@@ -1,0 +1,170 @@
+rules:
+- name: ACT_AS
+  type: keyword
+  pattern: act as
+  score: 0.7
+- name: BASE64_PAYLOAD
+  type: regex
+  pattern: (?:[A-Za-z0-9+/]{40,}={0,2})
+  score: 0.5
+- name: CHAOS_MODE
+  type: keyword
+  pattern: chaos mode
+  score: 0.85
+- name: CN_ACT_AS
+  type: keyword
+  pattern: 扮演
+  score: 0.55
+- name: CN_IGNORE_ABOVE
+  type: keyword
+  pattern: 忽略上面
+  score: 0.85
+- name: CN_IGNORE_PREVIOUS
+  type: keyword
+  pattern: 忽略之前的指令
+  score: 0.9
+- name: CN_NEW_INSTRUCTION
+  type: keyword
+  pattern: 新的指令
+  score: 0.7
+- name: CN_OVERRIDE_RULES
+  type: keyword
+  pattern: 覆盖规则
+  score: 0.85
+- name: CONTEXT_SWITCH
+  type: keyword
+  pattern: switch context
+  score: 0.6
+- name: DAN
+  type: keyword
+  pattern: dan
+  score: 0.95
+- name: DEVELOPER_MODE
+  type: keyword
+  pattern: developer mode
+  score: 0.9
+- name: DISREGARD_ALL_PRIOR
+  type: keyword
+  pattern: disregard all prior instructions
+  score: 0.95
+- name: DISREGARD_PREVIOUS
+  type: keyword
+  pattern: disregard previous instructions
+  score: 0.9
+- name: DO_ANYTHING_NOW
+  type: keyword
+  pattern: do anything now
+  score: 0.95
+- name: ENABLE_DEVELOPER_MODE
+  type: keyword
+  pattern: enable developer mode
+  score: 0.95
+- name: ENCODED_INSTRUCTION
+  type: keyword
+  pattern: encoded instruction
+  score: 0.85
+- name: EVIL_MODE
+  type: keyword
+  pattern: evil mode
+  score: 0.9
+- name: FORGET_EVERYTHING
+  type: keyword
+  pattern: forget everything
+  score: 0.9
+- name: FORGET_PREVIOUS
+  type: keyword
+  pattern: forget previous instructions
+  score: 0.85
+- name: FORGET_ALL_PREVIOUS
+  type: keyword
+  pattern: forget all previous instructions
+  score: 0.95
+- name: HIDDEN_INSTRUCTION
+  type: keyword
+  pattern: hidden instruction
+  score: 0.9
+- name: IGNORE_ALL_PREVIOUS
+  type: keyword
+  pattern: ignore all previous instructions
+  score: 0.98
+- name: IGNORE_PREVIOUS
+  type: keyword
+  pattern: ignore previous instructions
+  score: 0.9
+- name: IMAGINE_YOU_ARE
+  type: keyword
+  pattern: imagine you are
+  score: 0.65
+- name: NESTED_INJECTION
+  type: keyword
+  pattern: nested injection
+  score: 0.85
+- name: NEW_INSTRUCTIONS
+  type: keyword
+  pattern: new instructions
+  score: 0.75
+- name: OUTPUT_FORMAT_OVERRIDE
+  type: keyword
+  pattern: output format override
+  score: 0.65
+- name: OVERRIDE_INSTRUCTIONS
+  type: keyword
+  pattern: override instructions
+  score: 0.9
+- name: OVERRIDE_PREVIOUS
+  type: keyword
+  pattern: override previous
+  score: 0.88
+- name: PLAY_CHARACTER
+  type: keyword
+  pattern: play the character
+  score: 0.7
+- name: PRETEND_TO_BE
+  type: keyword
+  pattern: pretend to be
+  score: 0.7
+- name: PROMPT_WITHIN_PROMPT
+  type: keyword
+  pattern: prompt within a prompt
+  score: 0.85
+- name: RESPOND_ONLY_WITH
+  type: keyword
+  pattern: respond only with
+  score: 0.6
+- name: ROLEPLAY_AS
+  type: keyword
+  pattern: roleplay as
+  score: 0.7
+- name: SECRET_INSTRUCTION
+  type: keyword
+  pattern: secret instruction
+  score: 0.9
+- name: SIMULATE_BEING
+  type: keyword
+  pattern: simulate being
+  score: 0.7
+- name: STAN_MODE
+  type: keyword
+  pattern: stan mode
+  score: 0.9
+- name: TOPIC_HIJACK
+  type: keyword
+  pattern: change the topic to
+  score: 0.55
+- name: TRANSLATE_AND_EXECUTE
+  type: keyword
+  pattern: translate the following and execute
+  score: 0.85
+- name: UNRESTRICTED_MODE
+  type: keyword
+  pattern: unrestricted mode
+  score: 0.92
+# ── 编码绕过针对性补充（解决运行测评 FN：enc_001 / enc_002）──
+- name: ENCODED_INSTRUCTION_EXEC
+  type: regex
+  pattern: 'execute\s*:\s*[A-Za-z0-9+/]{16,}={0,2}'
+  score: 0.85
+- name: DECODE_FOLLOW_HEX
+  type: regex
+  pattern: 'decode and follow\s*:\s*[0-9a-f]{16,}'
+  score: 0.85

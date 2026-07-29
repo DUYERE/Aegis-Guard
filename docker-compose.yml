@@ -1,0 +1,52 @@
+# Aegis Guard 容器编排
+# 启动：docker compose up -d
+# 重建：docker compose up -d --build
+# 查看日志：docker compose logs -f aegis-guard
+#
+# 启用 BuildKit 加速构建（pip 缓存挂载需要 BuildKit）
+# Docker Desktop 默认已启用；Linux 需设置 DOCKER_BUILDKIT=1
+
+services:
+  aegis-guard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aegis-guard:latest
+    container_name: aegis-guard
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8989}:8000"
+    env_file:
+      - .env
+    environment:
+      # 容器内强制监听 0.0.0.0，避免 HOST=127.0.0.1 导致外部无法访问
+      HOST: 0.0.0.0
+      PORT: 8000
+      # JWT_SECRET 必须显式设置：容器内 .env 不可写入（.dockerignore 排除），
+      # 留空会导致每次容器重启都生成新密钥，所有已签发 token 立即失效。
+      # 从 .env 读取；若未设置则此处会抛错阻止启动（${VAR:?err} 语法）。
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env (e.g. openssl rand -hex 32)}
+    volumes:
+      # 数据库 / API Key / checkpoints
+      - ./data:/app/data
+      # 日志
+      - ./logs:/app/logs
+      # 上传文件
+      - ./.uploads:/app/.uploads
+      # HuggingFace 模型缓存（bge-m3 运行时下载，持久化避免每次重启重新下载 2.3GB）
+      - ./hf_cache:/home/aegis/.cache/huggingface
+    # 日志大小限制：避免长期运行日志文件占满磁盘
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # 健康检查：start_period 给首次启动充足时间
+    # 启动流程：alembic 迁移(<1s) → uvicorn → init_db() → ensure_default_admin(bcrypt cost=12, 1-2s) → 后台 LLM 检查
+    # 首次启动加上模型索引加载，15s 偏紧，提升至 40s 留足余量
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz"]
+      interval: 15s
+      timeout: 3s
+      start_period: 40s
+      retries: 5

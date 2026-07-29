@@ -1,0 +1,72 @@
+# 构建镜像时排除的文件，避免镜像过大或泄露敏感信息
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 测试与工具缓存
+.pytest_cache/
+.deepeval/
+.coverage
+htmlcov/
+.tox/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# 版本控制
+.git/
+.gitignore
+
+# 运行时数据（容器内重新生成，避免污染镜像）
+data/*.db
+data/*.db-*
+data/chroma/
+data/api_keys.txt
+.uploads/*
+logs/*
+hf_cache/
+
+# 环境配置（含密钥，绝不进镜像）
+.env
+
+# 文档与开发文件
+*.md
+requirements-dev.txt
+pytest.ini
+
+# Docker 自身
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# 注意：pip.conf 不要排除（Dockerfile 需要复制到镜像内配置 pip 源）
+
+# ── 本地开发/调试产物（不进镜像）──
+backend.log
+backend_stripped.log
+*.log
+node_modules/
+.venv-node/
+audit_export_shots/
+promptfoo_ui_shots/
+
+# 智能体工作记忆（本地专属，不进镜像）
+.workbuddy/
+
+# ── IDE / 编辑器 / 工具目录（不进镜像）──
+.trae-cn/
+.claude/
+.cursor/
+.continue/
+.aider*
