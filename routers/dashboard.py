@@ -1,7 +1,7 @@
 """Dashboard 仪表盘路由：/dashboard/*。"""
 import time as _time
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from audit.logger import AuditLogger

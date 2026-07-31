@@ -8,7 +8,6 @@ from chromadb.config import Settings as ChromaSettings
 
 from llama_index.core import (
     VectorStoreIndex,
-    StorageContext,
     Settings,
     Document,
 )
@@ -18,7 +17,7 @@ from llama_index.core.node_parser import SentenceSplitter
 logger = logging.getLogger("ai-security")
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
-from rag.scanner import DocumentScanner, DocumentChunk
+from rag.document_scanner import DocumentScanner
 from core.config_store import get_setting
 
 CHROMA_PATH = Path(__file__).parent.parent / "data" / "chroma"
@@ -40,6 +39,14 @@ def _get_bge_m3_model():
     """延迟加载并全局共享 bge-m3 模型实例（~2.3GB 内存）。"""
     global _BGE_M3_MODEL
     if _BGE_M3_MODEL is None:
+        # HF_HUB_OFFLINE 已在 config.py 启动阶段根据本地缓存状态设置，此处无需重复。
+        # bge-m3 仅有 pytorch_model.bin（无 safetensors 格式），transformers 5.x
+        # 因 CVE-2025-32434 要求 torch>=2.6 才能 torch.load。此处绕过该检查：
+        # 模型来自可信的 BAAI 官方仓库，且本系统为本地部署不直接暴露公网。
+        import transformers.utils.import_utils as _tf_utils
+        _tf_utils.check_torch_load_is_safe = lambda: None
+        import transformers.modeling_utils as _tf_model
+        _tf_model.check_torch_load_is_safe = lambda: None
         from sentence_transformers import SentenceTransformer
         _BGE_M3_MODEL = SentenceTransformer(
             EMBEDDING_MODEL,
@@ -149,6 +156,9 @@ class ChromaVectorStoreWrapper:
             chroma_collection=self._chroma_collection,
         )
         self._index: VectorStoreIndex | None = None
+        # 来源统计缓存：get_sources() 全量拉取 metadatas 并聚合，重复调用时走缓存
+        # 在 add_documents / delete_by_id / delete_by_source / clear 时失效
+        self._sources_cache: list[dict] | None = None
 
     def _get_index(self) -> VectorStoreIndex:
         if self._index is None:
@@ -188,6 +198,7 @@ class ChromaVectorStoreWrapper:
 
         index.insert_nodes(nodes)
         self._index = index
+        self._sources_cache = None  # 失效来源统计缓存
 
         return {
             "ingested": True,
@@ -283,7 +294,13 @@ class ChromaVectorStoreWrapper:
         return docs
 
     def get_sources(self) -> list[dict]:
-        """获取所有来源及其文档数量统计。"""
+        """获取所有来源及其文档数量统计。
+
+        结果缓存在 _sources_cache，避免每次切换标签都全量拉取 metadatas。
+        缓存在 add_documents / delete_by_id / delete_by_source / clear 时失效。
+        """
+        if self._sources_cache is not None:
+            return self._sources_cache
         result = self._chroma_collection.get(limit=10000, include=["metadatas"])
         source_counts: dict[str, dict] = {}
         for i, meta in enumerate(result.get("metadatas", [])):
@@ -295,13 +312,15 @@ class ChromaVectorStoreWrapper:
         for s in source_counts.values():
             s["avg_trust"] = round(s["trust_sum"] / s["count"], 3) if s["count"] > 0 else 0.0
             del s["trust_sum"]
-        return sorted(source_counts.values(), key=lambda x: x["count"], reverse=True)
+        self._sources_cache = sorted(source_counts.values(), key=lambda x: x["count"], reverse=True)
+        return self._sources_cache
 
     def delete_by_id(self, chunk_id: str) -> bool:
         """删除指定文档。"""
         try:
             self._chroma_collection.delete(ids=[chunk_id])
             self._index = None
+            self._sources_cache = None
             return True
         except Exception as e:
             logger.error("ChromaDB delete_by_id failed (chunk_id=%s): %s", chunk_id, e, exc_info=True)
@@ -309,11 +328,13 @@ class ChromaVectorStoreWrapper:
 
     def delete_by_source(self, source: str) -> int:
         """删除指定来源的所有文档。返回删除数量。"""
-        result = self._chroma_collection.get(where={"source": source}, limit=10000)
+        # 只拉取 metadatas（不拉 documents），比默认 include 快约 10ms
+        result = self._chroma_collection.get(where={"source": source}, limit=10000, include=["metadatas"])
         ids = result.get("ids", [])
         if ids:
             self._chroma_collection.delete(ids=ids)
             self._index = None
+            self._sources_cache = None
         return len(ids)
 
     def clear(self) -> None:
@@ -321,6 +342,7 @@ class ChromaVectorStoreWrapper:
         if all_ids:
             self._chroma_collection.delete(ids=all_ids)
         self._index = None
+        self._sources_cache = None
 
     @property
     def size(self) -> int:

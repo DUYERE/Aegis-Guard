@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from agent.graph import run_agent
 from agent.human_approval import approval_manager
-from core.instances import get_tool_policy
 from core.schemas import AgentRunRequest, AgentSessionRenameRequest, ToolCheckRequest
 from core.utils import _check_rate_limit
 from database.models import SessionLocal, AgentSession, ConversationRecord
@@ -422,7 +421,7 @@ def agent_tools(_user: User = Depends(require_login)):
     """返回可用工具列表。
 
     统一从 MCPToolRegistry 获取（与实际执行工具的注册表一致），
-    避免工具列表与可执行工具不匹配（如 calculator 在旧版 TOOLS 中有但 MCPToolRegistry 中缺失）。
+    避免工具列表与可执行工具不匹配。
     """
     from agent.mcp_tool import get_mcp_registry
     return {"tools": get_mcp_registry().list_tools()}

@@ -2,7 +2,7 @@
 知识库种子脚本 — 清理旧数据并批量导入 AI 安全领域知识。
 
 可作为独立脚本运行（python scripts/seed_knowledge_base.py），
-也可被 /rag/seed 接口 import 复用 SEED_DOCUMENTS 列表。
+SEED_DOCUMENTS 列表也被 app.py 启动时后台自动导入复用。
 """
 import os
 import sys

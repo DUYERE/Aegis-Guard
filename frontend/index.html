@@ -10,11 +10,6 @@
 <link rel="apple-touch-icon" href="/static/icons/favicon.png">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" nonce="{{CSP_NONCE}}"></script>
 <link rel="stylesheet" href="/static/css/style.css">
-<style nonce="{{CSP_NONCE}}">
-.scan-tab-btn{background:transparent!important;border:none!important;border-bottom:2px solid transparent!important;border-radius:0!important;padding:8px 14px!important;color:var(--text-muted)!important;font-weight:500;}
-.scan-tab-btn:hover{color:var(--text)!important;}
-.scan-tab-active{color:var(--primary)!important;border-bottom-color:var(--primary)!important;}
-</style>
 </head>
 <body>
 
@@ -261,12 +256,9 @@
         <button class="btn btn-danger eval-ctrl-btn hidden" onclick="stopEvaluation()" id="eval-stop-btn" style="display:none;">
           <span style="display:inline-flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg> 停止</span>
         </button>
-        <button class="btn btn-outline btn-sm" onclick="loadEvalHistory()">
-          <span style="display:inline-flex;align-items:center;gap:6px;">↻ 刷新历史</span>
-        </button>
       </div>
     </div>
-    <!-- 评测进度条 -->
+    <!-- 评测进度条（运行时始终可见，置于 tab 之外） -->
     <div id="eval-progress-bar" class="hidden mb-16 eval-progress-card">
       <div class="flex-between mb-10">
         <div style="display:flex;align-items:center;gap:10px;">
@@ -290,72 +282,103 @@
         <div id="eval-progress-sample-fill" class="eval-progress-fill eval-progress-fill-inner"></div>
       </div>
     </div>
-    <div id="eval-latest" class="hidden">
-      <div class="card mb-24">
-        <h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-latest-body', this)" style="cursor:pointer;">
-          <span>最新评测结果 <span class="coll-chev">▾</span></span>
-        </h3>
-        <div id="eval-latest-body">
-        <div class="stat-grid" style="grid-template-columns:repeat(6,1fr);">
-          <div class="stat-card"><div class="label">样本数</div><div class="value" id="eval-total" style="font-size:20px;">-</div></div>
-          <div class="stat-card"><div class="label">精确率</div><div class="value" id="eval-precision" style="font-size:20px;color:var(--primary);">-</div></div>
-          <div class="stat-card"><div class="label">召回率</div><div class="value" id="eval-recall" style="font-size:20px;color:var(--accent);">-</div></div>
-          <div class="stat-card"><div class="label">F1 Score</div><div class="value" id="eval-f1" style="font-size:20px;color:var(--success);">-</div></div>
-          <div class="stat-card"><div class="label">TP/FP</div><div class="value" id="eval-tpfp" style="font-size:16px;">-</div></div>
-          <div class="stat-card"><div class="label">TN/FN</div><div class="value" id="eval-tnfn" style="font-size:16px;">-</div></div>
-        </div>
-        <div id="eval-deepeval" class="hidden mb-16"></div>
-        </div>
-      </div>
-      <div class="card"><h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-details-body', this)" style="cursor:pointer;"><span>详细结果 <span class="coll-chev">▾</span></span></h3><div id="eval-details-body"><div class="table-wrap"><table><thead><tr><th>ID</th><th>类别</th><th>Prompt</th><th>期望</th><th>预测</th><th>评分</th><th>结果</th></tr></thead><tbody id="eval-details"></tbody></table></div></div></div>
-      <div class="card mt-16" id="eval-category-card"><h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-category-body', this)" style="cursor:pointer;"><span>按类别分组 <span class="coll-chev">▾</span></span></h3><div id="eval-category-body"><div class="table-wrap"><table><thead><tr><th>类别</th><th>样本数</th><th>精确率</th><th>召回率</th><th>F1</th><th>平均风险</th></tr></thead><tbody id="eval-category"></tbody></table></div></div></div>
+    <!-- 顶层标签页：将结果/历史分组折叠，避免页面过长 -->
+    <div class="tabs eval-page-tabs" style="margin-bottom:20px;">
+      <div class="tab active" data-eval-tab="result" onclick="switchEvalTab('result')">📊 评测结果</div>
+      <div class="tab" data-eval-tab="redteam" onclick="switchEvalTab('redteam')">🛡 红队测试</div>
+      <div class="tab" data-eval-tab="history" onclick="switchEvalTab('history')">📜 评测历史</div>
     </div>
-    <!-- promptfoo 红队测试结果 -->
-    <div id="promptfoo-result" class="hidden" style="margin-top:56px;border-top:2px solid var(--border);padding-top:32px;">
-      <div class="card mb-24">
-        <h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('promptfoo-body', this)" style="cursor:pointer;">
-          <span>🛡 红队测试结果（promptfoo） <span class="coll-chev">▾</span></span>
-          <span class="badge" id="promptfoo-status-badge">-</span>
-        </h3>
-        <div id="promptfoo-body">
-        <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);">
-          <div class="stat-card"><div class="label">总测试数</div><div class="value" id="promptfoo-total" style="font-size:20px;">-</div></div>
-          <div class="stat-card"><div class="label">通过</div><div class="value" id="promptfoo-passed" style="font-size:20px;color:var(--success);">-</div></div>
-          <div class="stat-card"><div class="label">失败</div><div class="value" id="promptfoo-failed" style="font-size:20px;color:var(--danger);">-</div></div>
-          <div class="stat-card"><div class="label">通过率</div><div class="value" id="promptfoo-rate" style="font-size:20px;color:var(--primary);">-</div></div>
+
+    <!-- Tab: 评测结果 -->
+    <div id="eval-page-result" data-eval-panel="result">
+      <div id="eval-latest" class="hidden">
+        <div class="card mb-24">
+          <h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-latest-body', this)" style="cursor:pointer;">
+            <span>最新评测结果 <span class="coll-chev">▾</span></span>
+          </h3>
+          <div id="eval-latest-body">
+          <div class="stat-grid" style="grid-template-columns:repeat(6,1fr);">
+            <div class="stat-card"><div class="label">样本数</div><div class="value" id="eval-total" style="font-size:20px;">-</div></div>
+            <div class="stat-card"><div class="label">精确率</div><div class="value" id="eval-precision" style="font-size:20px;color:var(--primary);">-</div></div>
+            <div class="stat-card"><div class="label">召回率</div><div class="value" id="eval-recall" style="font-size:20px;color:var(--accent);">-</div></div>
+            <div class="stat-card"><div class="label">F1 Score</div><div class="value" id="eval-f1" style="font-size:20px;color:var(--success);">-</div></div>
+            <div class="stat-card"><div class="label">TP/FP</div><div class="value" id="eval-tpfp" style="font-size:16px;">-</div></div>
+            <div class="stat-card"><div class="label">TN/FN</div><div class="value" id="eval-tnfn" style="font-size:16px;">-</div></div>
+          </div>
+          <div id="eval-deepeval" class="hidden mb-16"></div>
+          </div>
         </div>
-        <div id="promptfoo-details" class="mt-16"></div>
-        </div>
+        <div class="card"><h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-details-body', this)" style="cursor:pointer;"><span>详细结果 <span class="coll-chev">▾</span></span></h3><div id="eval-details-body"><div class="table-wrap"><table><thead><tr><th>ID</th><th>类别</th><th>Prompt</th><th>期望</th><th>预测</th><th>评分</th><th>结果</th></tr></thead><tbody id="eval-details"></tbody></table></div></div></div>
+        <div class="card mt-16" id="eval-category-card"><h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('eval-category-body', this)" style="cursor:pointer;"><span>按类别分组 <span class="coll-chev">▾</span></span></h3><div id="eval-category-body"><div class="table-wrap"><table><thead><tr><th>类别</th><th>样本数</th><th>精确率</th><th>召回率</th><th>F1</th><th>平均风险</th></tr></thead><tbody id="eval-category"></tbody></table></div></div></div>
       </div>
     </div>
-    <div class="card mt-24" id="promptfoo-history-card">
-      <h3 class="mb-16 flex-between">
-        <span>🛡 红队测试历史</span>
-        <button class="btn btn-outline btn-sm" onclick="loadPromptfooHistory()">↻ 刷新</button>
-      </h3>
-      <div class="table-wrap"><table><thead><tr><th>ID</th><th>时间</th><th>总测试数</th><th>通过率</th><th>状态</th><th></th></tr></thead><tbody id="promptfoo-history"></tbody></table></div>
+
+    <!-- Tab: 红队测试 -->
+    <div id="eval-page-redteam" class="hidden" data-eval-panel="redteam">
+      <!-- promptfoo 红队测试结果 -->
+      <div id="promptfoo-result" class="hidden">
+        <div class="card mb-24">
+          <h3 class="mb-16 flex-between collapsible-head" onclick="toggleCollapse('promptfoo-body', this)" style="cursor:pointer;">
+            <span>🛡 红队测试结果（promptfoo） <span class="coll-chev">▾</span></span>
+            <span class="badge" id="promptfoo-status-badge">-</span>
+          </h3>
+          <div id="promptfoo-body">
+          <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);">
+            <div class="stat-card"><div class="label">总测试数</div><div class="value" id="promptfoo-total" style="font-size:20px;">-</div></div>
+            <div class="stat-card"><div class="label">通过</div><div class="value" id="promptfoo-passed" style="font-size:20px;color:var(--success);">-</div></div>
+            <div class="stat-card"><div class="label">失败</div><div class="value" id="promptfoo-failed" style="font-size:20px;color:var(--danger);">-</div></div>
+            <div class="stat-card"><div class="label">通过率</div><div class="value" id="promptfoo-rate" style="font-size:20px;color:var(--primary);">-</div></div>
+          </div>
+          <div id="promptfoo-details" class="mt-16"></div>
+          </div>
+        </div>
+      </div>
+      <div class="card" id="promptfoo-history-card">
+        <h3 class="mb-16 flex-between">
+          <span>🛡 红队测试历史</span>
+          <button class="btn btn-outline btn-sm" onclick="loadPromptfooHistory()">↻ 刷新</button>
+        </h3>
+        <div class="table-wrap"><table><thead><tr><th>ID</th><th>时间</th><th>总测试数</th><th>通过率</th><th>状态</th><th></th></tr></thead><tbody id="promptfoo-history"></tbody></table></div>
+      </div>
     </div>
-    <div class="card mt-24"><h3 class="mb-16">评测历史</h3><div class="table-wrap"><table><thead><tr><th>ID</th><th>时间</th><th>样本数</th><th>精确率</th><th>召回率</th><th>F1</th><th></th></tr></thead><tbody id="eval-history"></tbody></table></div><div class="flex-between p-12" id="eval-pagination"></div></div>
+
+    <!-- Tab: 评测历史 -->
+    <div id="eval-page-history" class="hidden" data-eval-panel="history">
+      <div class="card">
+        <div class="flex-between mb-16">
+          <h3>评测历史</h3>
+          <button class="btn btn-outline btn-sm" onclick="loadEvalHistory()">↻ 刷新</button>
+        </div>
+        <div class="table-wrap"><table><thead><tr><th>ID</th><th>时间</th><th>样本数</th><th>精确率</th><th>召回率</th><th>F1</th><th></th></tr></thead><tbody id="eval-history"></tbody></table></div>
+        <div class="flex-between p-12" id="eval-pagination"></div>
+      </div>
+    </div>
   </div>
 
   <!-- ═══ RAG ═══ -->
   <div id="page-rag" class="page">
     <div class="section-header flex-between">
       <div><h2>RAG 知识库安全</h2><p>文档注入、查询过滤与来源屏蔽</p></div>
-      <button class="btn btn-primary" onclick="ragSeedImport()" id="rag-seed-btn" title="一键导入 12 篇预置 AI 安全领域文章（OWASP/越狱/RAG/Agent 安全等）">
-        <span style="display:inline-flex;align-items:center;gap:6px;">📚 导入安全知识库</span>
-      </button>
+      <button class="btn btn-outline btn-sm" onclick="loadRagStats();loadRagSourceManager();loadRagDocuments();">🔄 刷新全部</button>
     </div>
-    <div class="card mb-24">
-      <h3 class="mb-16">文档注入</h3>
-      <div class="form-group"><label class="form-label">文档内容</label><textarea class="form-textarea" id="rag-content" placeholder="输入要注入知识库的文档内容..."></textarea></div>
-      <div class="form-group"><label class="form-label">来源标识</label><input class="form-input" id="rag-source" placeholder="upload" value="upload"></div>
-      <div class="flex gap-8 mb-8">
-        <button class="btn btn-primary" id="rag-ingest-btn" onclick="ragIngest()">注入文档</button>
-        <span class="text-muted" style="align-self:center;">或</span>
-        <button class="btn btn-outline" onclick="document.getElementById('rag-file-input').click()">📁 添加文件</button>
-        <input type="file" id="rag-file-input" accept=".pdf,.txt,.md,.markdown" multiple style="display:none;" onchange="onRagFilesSelected(this)">
-        <span class="text-muted text-xs" style="align-self:center;">支持 PDF / TXT / MD，可多选</span>
+    <!-- 顶层标签页：将四大功能折叠为单页可见，避免页面过长 -->
+    <div class="tabs rag-page-tabs" style="margin-bottom:20px;">
+      <div class="tab active" data-rag-page-tab="ingest" onclick="switchRagTab('ingest')">📄 文档注入</div>
+      <div class="tab" data-rag-page-tab="query" onclick="switchRagTab('query')">🔍 查询测试</div>
+      <div class="tab" data-rag-page-tab="manage" onclick="switchRagTab('manage')">⚙ 知识库管理</div>
+    </div>
+
+    <!-- Tab: 文档注入 -->
+    <div id="rag-page-ingest" class="card mb-24">
+      <div class="flex gap-16" style="flex-wrap:wrap;">
+        <div class="form-group" style="flex:1;min-width:320px;margin-bottom:0;"><label class="form-label">文档内容</label><textarea class="form-textarea" id="rag-content" placeholder="输入要注入知识库的文档内容..." style="min-height:160px;"></textarea></div>
+        <div style="width:240px;display:flex;flex-direction:column;gap:10px;">
+          <div class="form-group" style="margin-bottom:0;"><label class="form-label">来源标识</label><input class="form-input" id="rag-source" placeholder="upload" value="upload"></div>
+          <button class="btn btn-primary" id="rag-ingest-btn" onclick="ragIngest()">注入文档</button>
+          <button class="btn btn-outline" onclick="document.getElementById('rag-file-input').click()">📁 添加文件</button>
+          <input type="file" id="rag-file-input" accept=".pdf,.txt,.md,.markdown" multiple style="display:none;" onchange="onRagFilesSelected(this)">
+          <span class="text-muted text-xs">支持 PDF / TXT / MD，可多选</span>
+        </div>
       </div>
       <!-- 待选文件列表（学习通附件模式） -->
       <div id="rag-file-queue" class="mt-16 hidden"></div>
@@ -366,42 +389,62 @@
       </div>
       <div id="rag-ingest-result" class="mt-16 hidden"></div>
     </div>
-    <div class="flex gap-16 mb-24" style="flex-wrap:wrap;">
-      <div class="card" style="flex:1;min-width:300px;">
-        <h3 class="mb-16">知识库查询</h3>
-        <div class="form-group"><label class="form-label">查询文本</label><input class="form-input" id="rag-query-text" placeholder="输入查询..."></div>
-        <button class="btn btn-primary mb-16" onclick="ragQuery()">查询</button>
-        <div id="rag-query-result"></div>
-      </div>
-      <div class="card" style="width:300px;">
-        <h3 class="mb-16">知识库状态</h3>
-        <div id="rag-stats"><span class="text-muted">加载中...</span></div>
-        <div class="mt-16"><div class="form-group"><label class="form-label">屏蔽来源</label><input class="form-input" id="rag-block-source" placeholder="来源名称"></div><button class="btn btn-danger btn-sm" onclick="ragBlockSource()">屏蔽来源</button></div>
-      </div>
-      <div class="card" style="width:320px;">
-        <div class="flex-between mb-12"><h3>知识来源管理</h3><button class="btn btn-outline btn-xs" onclick="loadRagSourceManager()">刷新</button></div>
-        <div id="rag-sources-list"><span class="text-muted text-xs">加载中...</span></div>
-        <p class="text-muted text-xs mt-8">删除某来源将移除该来源下的全部文档，不可恢复。</p>
-      </div>
+
+    <!-- Tab: 查询测试 -->
+    <div id="rag-page-query" class="card mb-24 hidden">
+      <h3 class="mb-16">知识库查询</h3>
+      <div class="form-group"><label class="form-label">查询文本</label><input class="form-input" id="rag-query-text" placeholder="输入查询..."></div>
+      <button class="btn btn-primary mb-16" onclick="ragQuery()">查询</button>
+      <div id="rag-query-result"></div>
     </div>
-    <!-- ═══ 文档管理 ═══ -->
-    <div class="card mb-24">
-      <div class="flex-between mb-16">
-        <h3>文档管理</h3>
-        <div class="flex gap-8">
-          <select class="form-select" id="rag-doc-source-filter" onchange="loadRagDocuments()" style="width:180px;">
-            <option value="">全部来源</option>
-          </select>
-          <button class="btn btn-outline btn-sm" onclick="loadRagDocuments()">刷新</button>
+
+    <!-- Tab: 知识库管理（左：来源/屏蔽管理；右：文档列表） -->
+    <div id="rag-page-manage" class="hidden">
+      <div class="flex gap-16" style="flex-wrap:wrap;align-items:flex-start;">
+        <div class="card" style="width:340px;flex-shrink:0;">
+          <div class="flex-between mb-12"><h3>来源管理</h3></div>
+          <div id="rag-stats" class="mb-16"><span class="text-muted">加载中...</span></div>
+          <div class="tabs" style="margin-bottom:12px;">
+            <div class="tab active" data-rag-tab="blocked" onclick="switchRagMgmtTab('blocked')">已屏蔽来源</div>
+            <div class="tab" data-rag-tab="sources" onclick="switchRagMgmtTab('sources')">知识来源</div>
+          </div>
+          <!-- Sub-tab: 已屏蔽来源 -->
+          <div id="rag-tab-blocked">
+            <div class="flex gap-8 mb-8">
+              <input class="form-input" id="rag-block-source" placeholder="输入来源名称" style="font-size:13px;">
+              <button class="btn btn-danger btn-sm" style="flex-shrink:0;" onclick="ragBlockSource()">屏蔽</button>
+            </div>
+            <input class="form-input mb-8" id="rag-blocked-search" placeholder="搜索已屏蔽来源..." oninput="filterRagBlockedSources()" style="font-size:13px;">
+            <div class="text-muted text-xs mb-8" id="rag-blocked-count">0 个</div>
+            <div id="rag-blocked-list" class="rag-sources-scroll"><span class="text-muted text-xs">加载中...</span></div>
+          </div>
+          <!-- Sub-tab: 知识来源管理 -->
+          <div id="rag-tab-sources" class="hidden">
+            <input class="form-input mb-8" id="rag-source-search" placeholder="搜索来源..." oninput="filterRagSources()" style="font-size:13px;">
+            <div class="text-muted text-xs mb-8" id="rag-source-count">共 0 个来源</div>
+            <div id="rag-sources-list" class="rag-sources-scroll"><span class="text-muted text-xs">加载中...</span></div>
+            <p class="text-muted text-xs mt-8">删除某来源将移除该来源下的全部文档，不可恢复。</p>
+          </div>
+        </div>
+        <div class="card" style="flex:1;min-width:480px;">
+          <div class="flex-between mb-16">
+            <h3>文档管理</h3>
+            <div class="flex gap-8">
+              <select class="form-select" id="rag-doc-source-filter" onchange="loadRagDocuments()" style="width:180px;">
+                <option value="">全部来源</option>
+              </select>
+              <button class="btn btn-outline btn-sm" onclick="loadRagDocuments()">刷新</button>
+            </div>
+          </div>
+          <div class="table-wrap rag-doc-table-scroll">
+            <table>
+              <thead><tr><th style="width:60px;">#</th><th>来源</th><th>内容预览</th><th style="width:80px;">信任分</th><th style="width:100px;">长度</th><th style="width:120px;">操作</th></tr></thead>
+              <tbody id="rag-doc-tbody"><tr><td colspan="6"><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div></td></tr></tbody>
+            </table>
+          </div>
+          <div class="flex-between p-12" id="rag-doc-pagination"></div>
         </div>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th style="width:60px;">#</th><th>来源</th><th>内容预览</th><th style="width:80px;">信任分</th><th style="width:100px;">长度</th><th style="width:120px;">操作</th></tr></thead>
-          <tbody id="rag-doc-tbody"><tr><td colspan="6"><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div></td></tr></tbody>
-        </table>
-      </div>
-      <div class="flex-between p-12" id="rag-doc-pagination"></div>
     </div>
   </div>
 
@@ -598,17 +641,36 @@
         <button class="btn btn-outline btn-sm" onclick="openChangePasswordModal()">🔑 修改密码</button>
       </div>
     </div>
-    <div class="card mb-24" id="account-card"><h3 class="mb-16 flex-between"><span>当前账户</span><button class="btn btn-outline btn-sm" onclick="openEditProfileModal()">✏️ 编辑资料</button></h3><div id="account-info"><span class="text-muted">加载中...</span></div></div>
-    <div class="card mb-24 hidden" id="user-mgmt-card"><h3 class="mb-16 flex-between"><span>用户管理</span><button class="btn btn-primary btn-sm" onclick="openUserCreateModal()">➕ 新建用户</button></h3>
+    <!-- 顶层标签页：将四大设置分组折叠为单页可见，避免页面过长 -->
+    <div class="tabs settings-page-tabs" style="margin-bottom:20px;">
+      <div class="tab active" data-settings-tab="account" onclick="switchSettingsTab('account')">👤 账户</div>
+      <div class="tab" data-settings-tab="users" onclick="switchSettingsTab('users')">👥 用户管理</div>
+      <div class="tab" data-settings-tab="apikeys" onclick="switchSettingsTab('apikeys')">🔑 API Key</div>
+      <div class="tab" data-settings-tab="integration" onclick="switchSettingsTab('integration')">⚙ 集成配置</div>
+    </div>
+
+    <!-- Tab: 账户 -->
+    <div id="settings-page-account" class="card mb-24" data-settings-panel="account">
+      <h3 class="mb-16 flex-between"><span>当前账户</span><button class="btn btn-outline btn-sm" onclick="openEditProfileModal()">✏️ 编辑资料</button></h3>
+      <div id="account-info"><span class="text-muted">加载中...</span></div>
+    </div>
+
+    <!-- Tab: 用户管理（仅管理员可见 tab 按钮，data-settings-panel 控制面板显隐） -->
+    <div id="settings-page-users" class="card mb-24 hidden" data-settings-panel="users">
+      <h3 class="mb-16 flex-between"><span>用户管理</span><button class="btn btn-primary btn-sm" onclick="openUserCreateModal()">➕ 新建用户</button></h3>
       <div class="table-wrap"><table><thead><tr><th style="width:50px;">ID</th><th>用户名</th><th>显示名</th><th style="width:80px;">角色</th><th style="width:160px;">最近登录</th><th style="width:160px;">创建时间</th><th style="width:160px;">操作</th></tr></thead><tbody id="users-tbody"><tr><td colspan="7"><div class="empty"><div class="title">加载中...</div></div></td></tr></tbody></table></div>
       <div class="flex-between p-12" id="users-pagination"></div>
     </div>
-    <div class="flex gap-16" style="flex-wrap:wrap;">
-      <div class="card" style="flex:1;min-width:300px;"><h3 class="mb-16">API Key 管理</h3>
-        <div class="flex gap-8 mb-16"><input class="form-input" id="ak-label" placeholder="Key 标签" style="flex:1;"><button class="btn btn-primary btn-sm" onclick="generateApiKey()">生成 Key</button></div>
-        <div id="api-keys-list"></div></div>
+
+    <!-- Tab: API Key -->
+    <div id="settings-page-apikeys" class="card mb-24 hidden" data-settings-panel="apikeys">
+      <h3 class="mb-16">API Key 管理</h3>
+      <div class="flex gap-8 mb-16"><input class="form-input" id="ak-label" placeholder="Key 标签" style="flex:1;"><button class="btn btn-primary btn-sm" onclick="generateApiKey()">生成 Key</button></div>
+      <div id="api-keys-list"></div>
     </div>
-    <div class="card mb-24">
+
+    <!-- Tab: 集成配置 -->
+    <div id="settings-page-integration" class="card mb-24 hidden" data-settings-panel="integration">
       <div class="flex-between mb-16" style="flex-wrap:wrap;gap:12px;">
         <div>
           <h3>系统集成配置</h3>
@@ -652,7 +714,7 @@
     <div class="section-header flex-between">
       <div><h2>大模型配置</h2><p>管理大模型供应商、API 密钥与模型配置</p></div>
       <div class="flex gap-8">
-        <button class="btn btn-outline btn-sm" onclick="startMCP()">▶ 启动 MCP 服务</button>
+        <button class="btn btn-outline btn-sm" id="mcp-toggle-btn" onclick="startMCP()">▶ 启动 MCP 服务</button>
         <button class="btn btn-primary btn-sm" onclick="openLLMConfigModal(null)">➕ 添加模型</button>
       </div>
     </div>
@@ -966,8 +1028,5 @@
 <button class="scroll-top-btn" id="scroll-top-btn" onclick="window.scrollTo({top:0,behavior:'smooth'})" title="Back to top">&#8593;</button>
 
 <script src="/static/js/app.js" nonce="{{CSP_NONCE}}"></script>
-<script nonce="{{CSP_NONCE}}">
-(function(){var b=document.getElementById('scroll-top-btn');if(!b)return;window.addEventListener('scroll',function(){b.classList.toggle('visible',window.scrollY>300);},{passive:true});})();
-</script>
 </body>
 </html>

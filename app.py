@@ -2,7 +2,7 @@
 
 按模块拆分后的结构：
 - core/         : 全局单例、辅助函数、Schema、异常处理器、WebSocket 管理器
-- routers/      : 17 个功能域路由（basic/scan/audit/auth/rag/agent/mcp/...）
+- routers/      : 17 个功能域路由（basic/health/scan/audit/auth/rag/agent/mcp/...）
 
 本文件仅负责：
 1. 创建 FastAPI 实例并配置 lifespan / CORS
@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from config import Config
-from core.exceptions import register_exception_handlers
+from core.error_handlers import register_exception_handlers
 from core.instances import set_event_loop
 from database.models import init_db
 from security.user_auth import ensure_default_admin
@@ -38,6 +38,7 @@ from routers import (
     dashboard,
     evaluation,
     frontend,
+    health,
     llm,
     mcp,
     rag,
@@ -51,9 +52,9 @@ from routers import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """应用生命周期：保存事件循环引用 → 初始化数据库 → 创建默认管理员 → 后台检查 LLM 配置。
+    """应用生命周期：保存事件循环引用 → 初始化数据库 → 创建默认管理员 → 后台检查 LLM 配置 → 后台种子知识库导入。
 
-    优化启动速度：LLM 配置检查改为后台任务，不阻塞服务就绪。
+    优化启动速度：LLM 配置检查与 RAG 种子导入均改为后台任务，不阻塞服务就绪。
     """
     set_event_loop(asyncio.get_running_loop())
     init_db()
@@ -61,6 +62,10 @@ async def lifespan(app: FastAPI):
     # LLM 配置检查放后台任务，不阻塞服务启动
     asyncio.get_running_loop().run_in_executor(
         None, _check_llm_background
+    )
+    # RAG 种子知识库自动导入（后台执行，首次启动时导入预置安全文章）
+    asyncio.get_running_loop().run_in_executor(
+        None, _seed_rag_background
     )
     yield
 
@@ -72,6 +77,46 @@ def _check_llm_background():
         check_llm_on_startup()
     except Exception as exc:
         logging.getLogger("ai-security").warning("LLM startup check failed: %s", exc)
+
+
+def _seed_rag_background():
+    """后台自动导入预置 AI 安全知识库种子文章（不阻塞启动）。
+
+    首次启动时导入 12 篇安全领域文档（OWASP/Prompt Injection/越狱/RAG/Agent 安全等），
+    每篇自动分块、向量化、安全扫描。通过 source 幂等检查避免重启重复导入。
+    RAG 初始化需加载 bge-m3 嵌入模型（2.3GB），故放后台执行。
+    """
+    log = logging.getLogger("ai-security")
+    try:
+        from scripts.seed_knowledge_base import SEED_DOCUMENTS
+        from core.instances import get_retriever
+
+        retriever = get_retriever()
+        # 取已存在的来源集合，幂等跳过
+        existing_docs = retriever.store.get_all(limit=1000)
+        existing_sources = {d.get("source") for d in existing_docs}
+
+        ingested = 0
+        skipped = 0
+        total_chunks = 0
+        for source, content in SEED_DOCUMENTS:
+            if source in existing_sources:
+                skipped += 1
+                continue
+            result = retriever.ingest(content.strip(), source)
+            if result.get("ingested"):
+                total_chunks += result.get("chunks_added", 0)
+                ingested += 1
+            else:
+                skipped += 1
+
+        if ingested > 0:
+            log.info("RAG seed auto-import: %d ingested, %d skipped, %d chunks",
+                     ingested, skipped, total_chunks)
+        else:
+            log.info("RAG seed auto-import: all %d documents already present, skipped", skipped)
+    except Exception as exc:
+        log.warning("RAG seed auto-import failed: %s", exc)
 
 
 app = FastAPI(
@@ -144,6 +189,7 @@ app.mount("/static", StaticFiles(directory="frontend/static"), name="frontend-st
 
 # 挂载所有 Router（顺序无依赖，前端 /app 注册在最后避免覆盖其他 GET /xxx）
 app.include_router(basic.router)
+app.include_router(health.router)
 app.include_router(scan.router)
 app.include_router(audit.router)
 app.include_router(auth.router)

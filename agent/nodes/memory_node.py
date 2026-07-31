@@ -133,7 +133,6 @@ def memory_node(state: dict) -> dict:
     C: 多轮越狱检测 —— 计算最近 N 轮的对话风险累积分数，
     若近期多轮持续低风险但组合后可能构成越狱，标记 escalation_risk。
     """
-    user_input = state.get("user_input", "")
     thread_id = state.get("thread_id", "default")
 
     mem = get_memory()

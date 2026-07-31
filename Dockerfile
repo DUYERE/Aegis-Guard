@@ -1,6 +1,6 @@
 # Aegis Guard Dockerfile — 彻底优化版
 # 优化要点：
-#   1. 国内镜像源（清华 Debian + 清华 PyPI + hf-mirror 运行时下载）
+#   1. 国内镜像源（清华 Debian + 清华 PyPI + huggingface.co 运行时下载）
 #   2. uv 替代 pip（Rust 实现，并行下载，速度提升 10-100 倍）
 #   3. venv 方案：uv 能检测已装 torch 跳过重复下载；builder python 可直接 import
 #   4. torch CPU 版预装（避免 2GB CUDA 依赖，节省 1.5GB+ 下载量）
@@ -98,7 +98,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # 注：bge-m3 嵌入模型（2.3GB）不再在构建时预下载，改为运行时按需下载到挂载卷
 # 好处：镜像体积减小 2.3GB、构建时间缩短 3-5 分钟、模型版本可独立更新无需重建镜像
-# 首次启动时由 sentence-transformers 从 HF_ENDPOINT（hf-mirror.com）下载到 HF_HOME（挂载卷）
+# 首次启动时由 sentence-transformers 从 HF_ENDPOINT 下载到 HF_HOME（挂载卷）
+# 默认连接 huggingface.co；国内若无法访问可在 docker-compose.yml 或 .env 中设置 HF_ENDPOINT=https://hf-mirror.com
 
 # ═══════════════════════════════════════════════════════════════
 # runtime 阶段：最小化运行时镜像
@@ -140,14 +141,7 @@ WORKDIR /app
 # /opt/venv 独立干净，不混入系统包；runtime 通过 PATH 使用 venv 的 python
 COPY --from=builder /opt/venv /opt/venv
 
-# 复制项目源码（变动频繁，放最后最大化缓存命中）
-COPY --chown=aegis:aegis . /app
-
-# 创建运行时目录（含 HF_HOME 模型缓存目录，由挂载卷持久化）
-RUN mkdir -p data logs .uploads /home/aegis/.cache/huggingface \
-    && chown -R aegis:aegis /app /home/aegis/.cache
-
-# 安装 promptfoo 到项目 .venv-node（在 COPY 之后，避免被覆盖；chown 确保非 root 可读）
+# 安装 promptfoo 到项目 .venv-node（在源码 COPY 之前，版本固定不依赖源码，提升缓存命中）
 # 版本固定 promptfoo@0.121.19（与 promptfoo.yaml 配置格式匹配，避免破坏性升级）
 #
 # 优化点：
@@ -159,7 +153,6 @@ RUN mkdir -p data logs .uploads /home/aegis/.cache/huggingface \
 #   5. 编译工具同层安装+卸载，不增加最终镜像体积（Docker 层叠加原理）
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
     && rm -rf /var/lib/apt/lists/* \
-    && cd /app \
     && mkdir -p /app/.venv-node \
     && npm install --prefix /app/.venv-node promptfoo@0.121.19 \
         --registry https://registry.npmmirror.com \
@@ -171,6 +164,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
     && chown -R aegis:aegis /app/.venv-node \
     && rm -rf /root/.npm \
     && apt-get purge -y --auto-remove python3 make g++
+
+# 复制项目源码（变动频繁，放最后最大化缓存命中）
+COPY --chown=aegis:aegis . /app
+
+# 创建运行时目录（含 HF_HOME 模型缓存目录，由挂载卷持久化）
+RUN mkdir -p data logs .uploads /home/aegis/.cache/huggingface \
+    && chown -R aegis:aegis /app /home/aegis/.cache
 
 USER aegis
 
@@ -185,7 +185,6 @@ ENV HOST=0.0.0.0 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:/app/.venv-node/node_modules/.bin:$PATH" \
     HF_HOME=/home/aegis/.cache/huggingface \
-    HF_ENDPOINT=https://hf-mirror.com \
     NODE_ENV=production
 
 EXPOSE 8000

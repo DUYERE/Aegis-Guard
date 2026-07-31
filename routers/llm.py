@@ -1,10 +1,9 @@
 """大模型配置路由：/llm/*。"""
 import logging
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
 
+from core.schemas import LLMConfigCreateRequest, LLMConfigUpdateRequest, ActiveModelRequest
 from database.models import LLMConfig, get_db
 from security.user_auth import require_login, require_user_admin, User
 
@@ -13,24 +12,6 @@ logger = logging.getLogger("ai-security")
 router = APIRouter(prefix="/llm", tags=["llm"])
 
 SUPPORTED_PROVIDERS = ["DeepSeek", "Qwen（百炼）", "硅基流动", "智谱AI", "OpenAI", "Claude", "Gemini"]
-
-
-class LLMConfigCreateRequest(BaseModel):
-    provider: str
-    api_key: Optional[str] = ""
-    api_base_url: str
-    model_name: str
-    remark: Optional[str] = ""
-    enabled: Optional[int] = 1
-
-
-class LLMConfigUpdateRequest(BaseModel):
-    provider: Optional[str] = None
-    api_key: Optional[str] = None
-    api_base_url: Optional[str] = None
-    model_name: Optional[str] = None
-    remark: Optional[str] = None
-    enabled: Optional[int] = None
 
 
 @router.get("/configs")
@@ -184,11 +165,6 @@ def toggle_llm_config(config_id: int, _admin: User = Depends(require_user_admin)
 
 
 # ═══════════════════════════════════════════════ 模型选择（scan / agent 上下文）
-class ActiveModelRequest(BaseModel):
-    model_id: int
-    context: str = "scan"  # "scan" | "agent"
-
-
 @router.get("/active-model")
 def get_active_model(context: str = "scan", _user: User = Depends(require_login), db=Depends(get_db)):
     """获取指定上下文当前选中的模型信息。"""

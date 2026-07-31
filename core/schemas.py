@@ -1,7 +1,7 @@
 """Pydantic Schema 集中定义（原散落在 app.py 中的 BaseModel 子类）。"""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -12,6 +12,8 @@ _MAX_CONTENT_LENGTH = 500000  # RAG 文档内容最大长度（约 50 万字符�
 _MAX_THREAD_ID_LENGTH = 128
 _MAX_TOOL_NAME_LENGTH = 64
 _MAX_ARGUMENTS_SIZE = 100  # arguments dict 最大键数
+_MAX_ARGUMENT_VALUE_LENGTH = 10000  # arguments 单个值最大长度（防超长字符串致内存占用）
+_MAX_ARGUMENT_NEST_DEPTH = 5  # arguments 嵌套 dict/list 最大深度（防深度嵌套攻击）
 
 
 # ── RAG ────────────────────────────────────────────────────────
@@ -117,6 +119,23 @@ class MCPExecuteRequest(BaseModel):
     def validate_arguments_size(cls, v: dict) -> dict:
         if len(v) > _MAX_ARGUMENTS_SIZE:
             raise ValueError(f"arguments 键数不能超过 {_MAX_ARGUMENTS_SIZE}")
+
+        # 递归校验值的长度与嵌套深度，防超长字符串和深度嵌套攻击
+        def _check_value(val, depth: int = 0) -> None:
+            if depth > _MAX_ARGUMENT_NEST_DEPTH:
+                raise ValueError(f"arguments 嵌套深度不能超过 {_MAX_ARGUMENT_NEST_DEPTH}")
+            if isinstance(val, str):
+                if len(val) > _MAX_ARGUMENT_VALUE_LENGTH:
+                    raise ValueError(f"arguments 单个字符串值长度不能超过 {_MAX_ARGUMENT_VALUE_LENGTH}")
+            elif isinstance(val, dict):
+                for sub in val.values():
+                    _check_value(sub, depth + 1)
+            elif isinstance(val, (list, tuple)):
+                for item in val:
+                    _check_value(item, depth + 1)
+
+        for val in v.values():
+            _check_value(val)
         return v
 
 
@@ -151,3 +170,49 @@ class RuleUpdateRequest(BaseModel):
         if v is not None and v not in ("keyword", "regex"):
             raise ValueError("type 必须为 keyword 或 regex")
         return v
+
+
+# ── 输出护栏扫描 ──────────────────────────────────────────────
+class OutputScanRequest(BaseModel):
+    """输出护栏扫描请求。"""
+    output: str = Field(..., description="待检测的 LLM/Agent 输出文本")
+    max_length: int = Field(10000, description="最大允许长度")
+    strategy: str = Field("mask", description="PII 脱敏策略：mask（掩码）/ hash（不可逆哈希）/ mask_tail（保留后 4 位）")
+
+
+# ── 系统配置 ──────────────────────────────────────────────────
+class ConfigUpdateBody(BaseModel):
+    items: Dict[str, Any]
+
+
+# ── LLM 配置 ──────────────────────────────────────────────────
+class LLMConfigCreateRequest(BaseModel):
+    provider: str
+    api_key: Optional[str] = ""
+    api_base_url: str
+    model_name: str
+    remark: Optional[str] = ""
+    enabled: Optional[int] = 1
+
+
+class LLMConfigUpdateRequest(BaseModel):
+    provider: Optional[str] = None
+    api_key: Optional[str] = None
+    api_base_url: Optional[str] = None
+    model_name: Optional[str] = None
+    remark: Optional[str] = None
+    enabled: Optional[int] = None
+
+
+class ActiveModelRequest(BaseModel):
+    model_id: int
+    context: str = "scan"  # "scan" | "agent"
+
+
+# ── 评测 ──────────────────────────────────────────────────────
+class ModelIdsRequest(BaseModel):
+    model_ids: list[int]
+
+
+class RunEvalRequest(BaseModel):
+    model_ids: list[int] | None = None

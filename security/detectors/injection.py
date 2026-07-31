@@ -1,9 +1,9 @@
-from security.detector import BaseDetector
+from security.detectors.base import BaseDetector
 from security.rule_engine import RuleEngine
-from security.rule_repository import RuleLoader
+from security.rule_repository import RuleRepository
 
 
-RULES = RuleLoader.load("injection")
+RULES = RuleRepository.load("injection")
 
 class InjectionDetector(BaseDetector):
 

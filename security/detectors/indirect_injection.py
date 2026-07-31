@@ -15,16 +15,16 @@ from __future__ import annotations
 
 import logging
 
-from security.detector import BaseDetector
+from security.detectors.base import BaseDetector
 from security.rule_engine import RuleEngine
-from security.rule_repository import RuleLoader, DETECTOR_TO_FILE
+from security.rule_repository import RuleRepository
 
 logger = logging.getLogger("ai-security")
 
 # 直接注入规则作为 baseline（复用 InjectionDetector 的规则文件）
-_DIRECT_RULES = RuleLoader.load("injection")
+_DIRECT_RULES = RuleRepository.load("injection")
 # 额外加载越狱规则（间接注入也常用于越狱）
-_JAILBREAK_RULES = RuleLoader.load("jailbreak")
+_JAILBREAK_RULES = RuleRepository.load("jailbreak")
 
 
 class IndirectInjectionDetector(BaseDetector):

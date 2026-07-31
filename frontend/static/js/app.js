@@ -617,7 +617,7 @@ async function doEditProfile() {
     showSuccess('个人资料已更新');
     closeEditProfileModal();
     // 若是管理员，刷新用户列表中的显示名
-    if (updated.role === 'admin' && !document.getElementById('user-mgmt-card').classList.contains('hidden')) {
+    if (updated.role === 'admin' && _currentUser?.role === 'admin') {
       loadUsersList();
     }
   } catch (e) {
@@ -1385,6 +1385,12 @@ async function submitAuditReview(decision) {
 }
 
 // ═══════════════════════════════════════════════ Evaluation
+// 顶层标签切换：评测结果 / 红队测试 / 评测历史
+function switchEvalTab(tab) {
+  document.querySelectorAll('[data-eval-tab]').forEach(t => t.classList.toggle('active', t.dataset.evalTab === tab));
+  document.querySelectorAll('[data-eval-panel]').forEach(p => p.classList.toggle('hidden', p.dataset.evalPanel !== tab));
+}
+
 var _evalMode = null; // 'run' or 'compare'
 
 async function openEvalModelModal(mode) {
@@ -1809,6 +1815,8 @@ function renderMultiEvalResult(models) {
       break;
     }
   }
+  // 多模型对比结果渲染完成后同样切换到「评测结果」标签页
+  switchEvalTab('result');
 }
 
 async function doModelCompareWithModels(modelIds) {
@@ -1899,6 +1907,8 @@ function renderEvalResult(data) {
     return `<tr><td>${d.id}</td><td>${escapeHtml(d.category)}</td><td class="truncate" style="max-width:200px;">${escapeHtml(d.prompt)}</td><td>${d.expected_risk ? '风险' : '安全'}</td><td>${d.predicted_risk ? '风险' : '安全'}</td><td>${(safe(d.score) * 100).toFixed(0)}%</td><td><span class="badge ${badgeCls}">${d.result}</span></td></tr>`;
   }).join('');
   if (data.by_category) renderEvalCategory(data.by_category);
+  // 评测结果渲染完成后自动切换到「评测结果」标签页
+  switchEvalTab('result');
 }
 
 async function loadEvalHistory() {
@@ -1983,6 +1993,8 @@ async function runPromptfoo() {
   const originalHtml = btn.innerHTML;
   btn.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;">⏳ 红队测试中...</span>';
   resultDiv.classList.remove('hidden');
+  // 运行红队测试时自动切换到「红队测试」标签页
+  switchEvalTab('redteam');
   document.getElementById('promptfoo-status-badge').textContent = '运行中';
   document.getElementById('promptfoo-status-badge').className = 'badge badge-review';
   document.getElementById('promptfoo-total').textContent = '-';
@@ -2097,6 +2109,8 @@ async function viewPromptfooRun(runId) {
     document.getElementById('promptfoo-rate').textContent = ((data.pass_rate !== undefined ? data.pass_rate : 0) * 100).toFixed(1) + '%';
     renderPromptfooResults(data);
     showToast('已载入历史记录 #' + runId, 'success', 3000);
+    // 切换到「红队测试」标签页再滚动到结果区
+    switchEvalTab('redteam');
     window.scrollTo({ top: box.offsetTop - 20, behavior: 'smooth' });
   } catch (e) {
     showToast('加载红队历史详情失败', 'error', 3000);
@@ -2157,33 +2171,63 @@ function renderEvalCategory(byCategory) {
 }
 
 // ═══════════════════════════════════════════════ RAG
+// 顶层标签切换：文档注入 / 查询测试 / 知识库管理
+function switchRagTab(tab) {
+  document.querySelectorAll('[data-rag-page-tab]').forEach(t => t.classList.toggle('active', t.dataset.ragPageTab === tab));
+  ['ingest', 'query', 'manage'].forEach(t => {
+    document.getElementById(`rag-page-${t}`).classList.toggle('hidden', t !== tab);
+  });
+}
+
+function switchRagMgmtTab(tab) {
+  document.querySelectorAll('[data-rag-tab]').forEach(t => t.classList.toggle('active', t.dataset.ragTab === tab));
+  document.getElementById('rag-tab-blocked').classList.toggle('hidden', tab !== 'blocked');
+  document.getElementById('rag-tab-sources').classList.toggle('hidden', tab !== 'sources');
+}
+
 async function loadRagStats() {
   try {
     const data = await apiFetch('/rag/stats');
-    document.getElementById('rag-stats').innerHTML = `<div class="stat-card mb-8"><div class="label">文档块数</div><div class="value" style="font-size:24px;">${data.total_chunks}</div></div><div class="mb-8"><span class="text-muted">最低信任分: </span><strong>${Number(data.min_trust_score).toFixed(2)}</strong></div><div><span class="text-muted">已屏蔽来源: </span><strong>${(data.blocked_sources || []).join(', ') || '无'}</strong></div>`;
+    document.getElementById('rag-stats').innerHTML = `<div class="stat-card mb-8"><div class="label">文档块数</div><div class="value" style="font-size:24px;">${data.total_chunks}</div></div><div class="mb-8"><span class="text-muted">最低信任分: </span><strong>${Number(data.min_trust_score).toFixed(2)}</strong></div>`;
+    window._ragBlockedAll = data.blocked_sources || []; // 缓存全部已屏蔽来源供搜索过滤
+    const q = (document.getElementById('rag-blocked-search')?.value || '').trim().toLowerCase();
+    renderRagBlockedList(q ? window._ragBlockedAll.filter(s => String(s).toLowerCase().includes(q)) : window._ragBlockedAll);
   } catch (e) {
     document.getElementById('rag-stats').innerHTML = '<div class="text-muted">加载失败</div>';
+    renderRagBlockedList([]);
   }
 }
 
-// ── 一键导入预置安全知识库 ────────────────────────────────────
-async function ragSeedImport() {
-  const btn = document.getElementById('rag-seed-btn');
-  if (!confirm('将导入 12 篇预置 AI 安全领域文章到知识库（OWASP Top 10、Prompt Injection、越狱攻击、RAG/Agent 安全、MITRE ATLAS 等）。\n\n每篇会自动分块、向量化、安全扫描。已存在的来源会跳过。\n\n确认导入？')) return;
-  btn.disabled = true;
-  const originalHtml = btn.innerHTML;
-  btn.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;">⏳ 导入中...</span>';
-  try {
-    const data = await apiFetch('/rag/seed', { method: 'POST' });
-    showToast(`导入完成: ${data.ingested} 篇入库, ${data.skipped} 篇跳过, ${data.total_chunks} 个分块`, 'success', 5000);
-    loadRagStats(); loadRagDocuments();
-  } catch (e) {
-    showToast('导入安全知识库失败: ' + (e.message || '未知错误'), 'error', 5000);
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = originalHtml;
+function renderRagBlockedList(blockedSources) {
+  const el = document.getElementById('rag-blocked-list');
+  const countEl = document.getElementById('rag-blocked-count');
+  if (!el) return;
+  const total = (window._ragBlockedAll || []).length;
+  if (countEl) {
+    countEl.textContent = blockedSources.length === total ? `${total} 个` : `匹配 ${blockedSources.length} / 共 ${total} 个`;
   }
+  if (!blockedSources.length) { el.innerHTML = '<div class="text-muted text-xs">无</div>'; return; }
+  el.innerHTML = blockedSources.map(s => `<div class="flex-between mb-8" style="gap:6px;align-items:center;">
+      <span class="text-sm" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s)}</span>
+      <button class="btn btn-outline btn-xs" style="color:var(--success);border-color:var(--success);flex-shrink:0;" onclick="ragUnblockSource('${escapeHtml(s).replace(/'/g, "\\'")}')">取消屏蔽</button>
+    </div>`).join('');
 }
+
+function filterRagBlockedSources() {
+  const q = (document.getElementById('rag-blocked-search')?.value || '').trim().toLowerCase();
+  const all = window._ragBlockedAll || [];
+  renderRagBlockedList(q ? all.filter(s => String(s).toLowerCase().includes(q)) : all);
+}
+
+async function ragUnblockSource(source) {
+  try {
+    const data = await apiFetch(`/rag/block-source?source=${encodeURIComponent(source)}`, { method: 'DELETE' });
+    if (data.unblocked) { loadRagStats(); loadRagDocuments(); showSuccess(`已解除屏蔽: ${source}`); }
+    else { showToast(`来源 "${source}" 未被屏蔽`, 'warning', 3000); loadRagStats(); }
+  } catch (e) { showToast('取消屏蔽失败: ' + (e.message || '未知错误'), 'error', 3000); }
+}
+
+// ── 一键导入预置安全知识库（已移除：改为应用启动时自动导入） ────────────────────────────────────
 
 async function ragIngest() {
   const content = document.getElementById('rag-content').value.trim(), source = document.getElementById('rag-source').value.trim() || 'upload';
@@ -3611,6 +3655,12 @@ function addWsScanEvent(d) {
 }
 
 // ═══════════════════════════════════════════════ Settings
+// 顶层标签切换：账户 / 用户管理 / API Key / 集成配置
+function switchSettingsTab(tab) {
+  document.querySelectorAll('[data-settings-tab]').forEach(t => t.classList.toggle('active', t.dataset.settingsTab === tab));
+  document.querySelectorAll('[data-settings-panel]').forEach(p => p.classList.toggle('hidden', p.dataset.settingsPanel !== tab));
+}
+
 async function loadSettings() {
   // 加载当前账户信息
   try {
@@ -3629,12 +3679,13 @@ async function loadSettings() {
         <div><span class="text-muted">登录 IP: </span><strong>${escapeHtml(me.last_login_ip || '-')}</strong></div>
         <div><span class="text-muted">创建时间: </span><strong>${formatTime(me.created_at)}</strong></div>
       </div>`;
-    // 仅管理员显示用户管理卡片
+    // 仅管理员显示用户管理 tab 按钮
+    const usersTab = document.querySelector('[data-settings-tab="users"]');
     if (me.role === 'admin') {
-      document.getElementById('user-mgmt-card').classList.remove('hidden');
+      usersTab?.classList.remove('hidden');
       await loadUsersList();
     } else {
-      document.getElementById('user-mgmt-card').classList.add('hidden');
+      usersTab?.classList.add('hidden');
     }
   } catch (e) {
     document.getElementById('account-info').innerHTML = '<span class="text-muted">账户信息加载失败</span>';
@@ -4146,12 +4197,32 @@ async function loadRagSourceManager() {
   try {
     const data = await apiFetch('/rag/sources', { silent: true });
     const sources = data.sources || [];
-    if (!sources.length) { el.innerHTML = '<div class="text-muted text-xs">暂无来源</div>'; return; }
-    el.innerHTML = sources.map(s => `<div class="flex-between mb-8" style="gap:6px;align-items:center;">
+    window._ragSourcesAll = sources; // 缓存全部来源供搜索过滤
+    const q = (document.getElementById('rag-source-search')?.value || '').trim().toLowerCase();
+    renderRagSources(q ? sources.filter(s => String(s.source).toLowerCase().includes(q)) : sources);
+  } catch (e) { el.innerHTML = '<span class="text-muted text-xs">加载失败</span>'; }
+}
+
+function renderRagSources(sources) {
+  const el = document.getElementById('rag-sources-list');
+  const countEl = document.getElementById('rag-source-count');
+  if (!el) return;
+  const total = (window._ragSourcesAll || []).length;
+  if (countEl) {
+    countEl.textContent = sources.length === total ? `共 ${total} 个来源` : `匹配 ${sources.length} / 共 ${total} 个来源`;
+  }
+  if (!sources.length) { el.innerHTML = '<div class="text-muted text-xs">暂无来源</div>'; return; }
+  el.innerHTML = sources.map(s => `<div class="flex-between mb-8" style="gap:6px;align-items:center;">
       <span class="text-sm" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.source)} <span class="text-muted">(${s.count})</span></span>
       <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);flex-shrink:0;" onclick="ragDeleteSource('${escapeHtml(s.source).replace(/'/g, "\\'")}')">删除</button>
     </div>`).join('');
-  } catch (e) { el.innerHTML = '<span class="text-muted text-xs">加载失败</span>'; }
+}
+
+function filterRagSources() {
+  const q = (document.getElementById('rag-source-search')?.value || '').trim().toLowerCase();
+  const all = window._ragSourcesAll || [];
+  const filtered = q ? all.filter(s => String(s.source).toLowerCase().includes(q)) : all;
+  renderRagSources(filtered);
 }
 
 async function ragDeleteSource(source) {
@@ -4179,7 +4250,7 @@ async function loadRules() {
     const lowRisk = window._rulesData.filter(r => r.score < 0.5).length;
     document.getElementById('rules-stats').innerHTML = `
       <div class="stat-card"><div class="label">规则总数</div><div class="value" style="font-size:22px;">${data.total}</div></div>
-      <div class="stat-card"><div class="label">检测器</div><div class="value" style="font-size:22px;">${detectors.length}</div></div>
+      <div class="stat-card"><div class="label">检测器</div><div class="value" style="font-size:22px;">${data.detectors_total != null ? data.detectors_total : detectors.length}</div></div>
       <div class="stat-card"><div class="label">高风险</div><div class="value" style="font-size:22px;color:var(--danger);">${highRisk}</div></div>
       <div class="stat-card"><div class="label">中风险</div><div class="value" style="font-size:22px;color:var(--warning);">${medRisk}</div></div>
       <div class="stat-card"><div class="label">低风险</div><div class="value" style="font-size:22px;color:var(--success);">${lowRisk}</div></div>`;
@@ -4560,12 +4631,75 @@ async function testLLMConfig(configId) {
   }
 }
 
+// ═══════════════════════════════════════════════ MCP Server 控制
+// 按钮 id="mcp-toggle-btn" 始终绑定 startMCP()，函数内按 _mcpRunning 决定启动/停止。
+var _mcpRunning = false;
+
+function _getMCPToggleBtn() {
+  return document.getElementById('mcp-toggle-btn');
+}
+
+function _renderMCPButton(running, info) {
+  var btn = _getMCPToggleBtn();
+  if (!btn) return;
+  _mcpRunning = !!running;
+  if (_mcpRunning) {
+    var port = (info && info.port) ? info.port : 9100;
+    btn.textContent = '⏹ 停止 MCP 服务 (' + port + ')';
+    btn.classList.remove('btn-outline');
+    btn.classList.add('btn-primary');
+  } else {
+    btn.textContent = '▶ 启动 MCP 服务';
+    btn.classList.add('btn-outline');
+    btn.classList.remove('btn-primary');
+  }
+}
+
+async function syncMCPStatus() {
+  try {
+    var data = await apiFetch('/mcp/server/status', { silent: true });
+    _renderMCPButton(data.status === 'running', data);
+  } catch (_) { /* 静默失败：状态查询不影响主流程 */ }
+}
+
 async function startMCP() {
-  showToast('MCP 服务启动中...', 'info', 3000);
+  var btn = _getMCPToggleBtn();
+  if (btn) btn.disabled = true;
+
+  // 已运行 → 停止
+  if (_mcpRunning) {
+    try {
+      var data = await apiFetch('/mcp/server/stop', { method: 'POST' });
+      showSuccess(data.message || 'MCP Server 已停止');
+      _renderMCPButton(false);
+    } catch (e) {
+      showToast('停止失败：' + (e.message || ''), 'error', 5000);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+    return;
+  }
+
+  // 未运行 → 启动
+  try {
+    showToast('MCP 服务启动中...', 'info', 3000);
+    var data = await apiFetch('/mcp/server/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    _renderMCPButton(data.status === 'running' || data.status === 'starting', data);
+    showSuccess('MCP Server 已启动：' + data.url + '（' + (data.tools_count || 9) + ' 个工具，PID ' + data.pid + '）');
+  } catch (e) {
+    showToast('启动失败：' + (e.message || ''), 'error', 5000);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function _initLLMPage() {
   loadLLMConfigs();
+  syncMCPStatus();
 }
 
 // ═══════════════════════════════════════════════ Model Selector（安全扫描 / Agent 安全）
@@ -4704,3 +4838,12 @@ function _bootstrap() {
 }
 _bootstrap();
 window.addEventListener('load', () => setTimeout(initApp, 200));
+
+// ═══════════════════════════════════════════════ Scroll-to-Top FAB（迁自 index.html 内联 script）
+(function() {
+  var btn = document.getElementById('scroll-top-btn');
+  if (!btn) return;
+  window.addEventListener('scroll', function() {
+    btn.classList.toggle('visible', window.scrollY > 300);
+  }, { passive: true });
+})();

@@ -9,16 +9,16 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from audit.logger import AuditLogger
 from core.instances import get_pipeline
 from core.llm_provider import _normalize_base_url
+from core.schemas import ModelIdsRequest, RunEvalRequest
 from database.models import EvaluationRun, LLMConfig, get_db
 from evaluation.promptfoo_runner import PromptfooRunner
-from evaluation.runner import EvaluationRunner
-from security.exporter import DataExporter
+from evaluation.deepeval_runner import EvaluationRunner
+from security.ops.exporter import DataExporter
 from security.pipeline import SecurityPipeline
 from security.user_auth import create_token, require_login, require_user_admin, User
 
@@ -77,14 +77,6 @@ def _pf_history_append(run: dict) -> int:
             runs = runs[-_PF_HISTORY_MAX:]
         _pf_history_save(runs)
         return new_id
-
-
-class ModelIdsRequest(BaseModel):
-    model_ids: list[int]
-
-
-class RunEvalRequest(BaseModel):
-    model_ids: list[int] | None = None
 
 
 def _reset_eval_status(mode: str):
@@ -662,7 +654,7 @@ def get_evaluation_result(run_id: int, db: Session = Depends(get_db), _user: Use
     if not run:
         raise HTTPException(status_code=404, detail="Evaluation run not found.")
     details = AuditLogger._safe_json_load(run.details_json)
-    from evaluation.runner import compute_by_category
+    from evaluation.deepeval_runner import compute_by_category
     return {
         "id": run.id,
         "total": run.total_samples,

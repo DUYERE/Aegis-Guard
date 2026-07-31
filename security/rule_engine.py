@@ -1,7 +1,7 @@
 import threading
 
 from security.models import DetectionResult
-from security.rule_match import RuleMatcher
+from security.matchers.dispatcher import MatcherDispatcher
 from security.matchers.aho_corasick import AhoCorasick
 
 
@@ -107,7 +107,7 @@ class RuleEngine:
 
         # 非 keyword 规则（regex 等）逐个匹配
         for rule in non_keyword_rules:
-            if RuleMatcher.match(rule, prompt):
+            if MatcherDispatcher.match(rule, prompt):
                 matched.append(rule.name)
                 max_score = max(max_score, rule.score)
 

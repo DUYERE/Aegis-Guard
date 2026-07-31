@@ -265,6 +265,23 @@ td.cell-long:hover { white-space: normal; overflow: visible; }
 .coll-chev.rotated { transform: rotate(-90deg); }
 .pf-row:hover { background: var(--bg-subtle, #f7f8fa); }
 .scrollable { overflow-y: auto; max-height: 500px; }
+.rag-sources-scroll { overflow-y: auto; max-height: 240px; padding-right: 4px; }
+.rag-sources-scroll::-webkit-scrollbar { width: 6px; }
+.rag-sources-scroll::-webkit-scrollbar-track { background: transparent; }
+.rag-sources-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+.rag-sources-scroll::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+.rag-doc-table-scroll { max-height: 520px; overflow-y: auto; }
+.rag-doc-table-scroll table thead th { position: sticky; top: 0; background: var(--bg-card); z-index: 1; }
+/* RAG 顶层标签页：稍大字号 + 强调主操作 */
+.rag-page-tabs { gap: 0; }
+.rag-page-tabs .tab { padding: 10px 22px; font-size: 13.5px; }
+/* 系统设置顶层标签页：与 RAG 风格一致 */
+.settings-page-tabs { gap: 0; }
+.settings-page-tabs .tab { padding: 10px 22px; font-size: 13.5px; }
+.settings-page-tabs .tab.hidden { display: none !important; }
+/* 红队测评顶层标签页：与 RAG / 系统设置风格一致 */
+.eval-page-tabs { gap: 0; }
+.eval-page-tabs .tab { padding: 10px 22px; font-size: 13.5px; }
 .fade-in { animation: fadeIn .3s ease; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes slideUp { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
@@ -1006,3 +1023,8 @@ tr.clickable:hover td { background: var(--primary-light); }
 .pwd-summary-title { font-size: 13px; font-weight: 600; color: var(--primary); margin-bottom: 6px; }
 .pwd-summary-text { font-size: 13px; color: var(--text); line-height: 1.55; }
 .pwd-summary-note { font-size: 11.5px; color: var(--text-muted); margin-top: 6px; }
+
+/* ═══════════════════════════════════════════════ 扫描标签按钮（迁自 index.html 内联 style） */
+.scan-tab-btn{background:transparent!important;border:none!important;border-bottom:2px solid transparent!important;border-radius:0!important;padding:8px 14px!important;color:var(--text-muted)!important;font-weight:500;}
+.scan-tab-btn:hover{color:var(--text)!important;}
+.scan-tab-active{color:var(--primary)!important;border-bottom-color:var(--primary)!important;}

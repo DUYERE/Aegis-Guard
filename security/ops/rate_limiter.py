@@ -2,7 +2,6 @@
 
 import time
 import threading
-from collections import defaultdict
 
 
 class TokenBucket:

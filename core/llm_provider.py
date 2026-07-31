@@ -16,7 +16,6 @@ Docker 部署建议：
 """
 from __future__ import annotations
 import threading
-from typing import Optional
 
 from langchain_openai import ChatOpenAI
 

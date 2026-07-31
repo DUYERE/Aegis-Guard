@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from database.models import get_db
-from security.trends import TrendAnalyzer
+from security.ops.trends import TrendAnalyzer
 from security.user_auth import require_login, User
 
 router = APIRouter(prefix="/trends", tags=["trends"])

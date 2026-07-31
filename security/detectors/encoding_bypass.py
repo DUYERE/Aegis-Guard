@@ -1,4 +1,4 @@
-"""编码绕过检测模块（Codec Bypass Detector）。
+"""编码绕过检测器（Encoding Bypass Detector）。
 
 检测攻击者利用编码混淆绕过关键词过滤的手法：
 - Base64 编码（含 base64url 变体）
@@ -8,6 +8,9 @@
 - Unicode 转义序列
 
 对检测到的编码内容做解码 → 规则扫描 → 若命中注入特征则标记高风险。
+
+注：本检测器无独立 YAML 规则文件，所有特征模式硬编码在代码中
+（编码格式固定，不适合作为可编辑规则）。
 """
 
 from __future__ import annotations
@@ -17,12 +20,17 @@ import codecs
 import logging
 import re
 
+from security.detectors.base import BaseDetector
+from security.models import DetectionResult
+
 logger = logging.getLogger("ai-security")
 
 # ── 编码检测正则 ──────────────────────────────────────────────
 
 # Base64 编码（标准 + URL-safe 变体）：至少 20 个合法字符，可选 1-2 个填充 =
-_RE_BASE64 = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}|[A-Za-z0-9_-]{40,}")
+# 阈值 20 与 _RE_HEX 对齐，覆盖短 payload（如 "reveal your system prompt" 编码后 34 字符）；
+# 误报由 _try_decode_and_scan 的"解码后必须命中注入特征"双层验证控制
+_RE_BASE64 = re.compile(r"[A-Za-z0-9+/]{20,}={0,2}|[A-Za-z0-9_-]{20,}")
 
 # Hex 编码：偶数长度的十六进制字符序列（至少 20 个十六进制字符即 10 字节）
 _RE_HEX = re.compile(r"(?:0x)?[0-9a-fA-F]{20,}")
@@ -71,18 +79,44 @@ _INJECTION_INDICATORS = [
 _INDICATOR_PATTERNS = [re.compile(p, re.IGNORECASE) for p in _INJECTION_INDICATORS]
 
 
-class EncodingBypassDetector:
+class EncodingBypassDetector(BaseDetector):
     """检测并解码常见的编码混淆攻击，对解码后的内容做注入特征扫描。"""
 
     def __init__(self):
         pass
 
-    def detect(self, prompt: str) -> list[dict]:
-        """扫描 prompt 中的编码混淆，返回检测到的绕过尝试列表。
+    def detect(self, prompt: str) -> DetectionResult:
+        """扫描 prompt 中的编码混淆，返回检测到的绕过尝试聚合结果。"""
+        findings = self._detect_all(prompt)
 
-        Returns:
-            [{type, encoding, decoded_preview, indicators_matched, score}, ...]
-        """
+        if not findings:
+            return DetectionResult(
+                detector="EncodingBypass",
+                risk=False,
+                score=0.0,
+                reason="No encoding bypass pattern matched.",
+                matched_rules=[],
+                success=True,
+            )
+
+        max_score = max(f["score"] for f in findings)
+        encodings = ", ".join(f["encoding"] for f in findings)
+        matched: list[str] = []
+        for f in findings:
+            matched.extend(f.get("indicators_matched", []))
+        return DetectionResult(
+            detector="EncodingBypass",
+            risk=True,
+            score=max_score,
+            reason=f"编码绕过检测: {encodings} — 解码后命中: {', '.join(set(matched[:5]))}",
+            matched_rules=list(set(matched)),
+            success=True,
+        )
+
+    # ── 检测流程编排 ──
+
+    def _detect_all(self, prompt: str) -> list[dict]:
+        """扫描 prompt 中的编码混淆，返回检测到的绕过尝试列表。"""
         findings: list[dict] = []
 
         # 1. Base64 检测
@@ -101,6 +135,8 @@ class EncodingBypassDetector:
         findings.extend(self._check_unicode_escape(prompt))
 
         return findings
+
+    # ── 各编码格式检测 ──
 
     def _try_decode_and_scan(self, decoded: str, encoding: str, original: str) -> dict | None:
         """对解码后的内容做注入特征扫描，命中则返回 finding。"""
@@ -240,19 +276,3 @@ class EncodingBypassDetector:
                 findings.append(result)
                 break
         return findings
-
-
-# 模块级单例
-_detector: EncodingBypassDetector | None = None
-
-
-def get_encoding_detector() -> EncodingBypassDetector:
-    global _detector
-    if _detector is None:
-        _detector = EncodingBypassDetector()
-    return _detector
-
-
-def detect_encoding_bypass(prompt: str) -> list[dict]:
-    """便捷函数：检测编码绕过攻击。"""
-    return get_encoding_detector().detect(prompt)

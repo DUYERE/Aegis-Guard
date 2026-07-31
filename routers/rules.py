@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from core.instances import get_pipeline
 from core.schemas import RuleCreateRequest, RuleUpdateRequest
 from core.utils import _apply_rule_change_and_reload, _find_rule_in_files
-from security.rule_repository import DETECTOR_TO_FILE, RuleLoader
+from security.rule_repository import DETECTOR_TO_FILE, RuleRepository
 from security.user_auth import require_login, require_user_admin, User
 
 logger = logging.getLogger("ai-security")
@@ -21,10 +21,10 @@ def list_rules(_user: User = Depends(require_login)):
     """列出所有已加载的安全规则。"""
     file_to_detector = {v: k for k, v in DETECTOR_TO_FILE.items()}
     all_rules = []
-    rule_files = ["injection", "jailbreak", "prompt_leak", "memory_poisoning", "tool_injection"]
+    rule_files = ["injection", "jailbreak", "prompt_leak", "memory_poisoning", "tool_injection", "adversarial_suffix"]
     for rule_file in rule_files:
         try:
-            rules = RuleLoader.load(rule_file)
+            rules = RuleRepository.load(rule_file)
             detector_name = file_to_detector.get(rule_file, f"{rule_file}Detector")
             for rule in rules:
                 pattern = rule.pattern
@@ -40,8 +40,20 @@ def list_rules(_user: User = Depends(require_login)):
         except Exception as e:
             # 不再静默跳过，记录日志便于排障
             logger.error("Failed to load rules from %s.yaml: %s", rule_file, e, exc_info=True)
+
+    # 真实注册的检测器总数（含无 yaml 规则的检测器，如 EncodingBypassDetector）
+    # 前端"检测器"统计卡片用此值，避免与规则去重数不一致。
+    detectors_total = 0
+    try:
+        from security.prompt_scanner import PromptScanner
+        detectors_total = len(PromptScanner().detectors)
+    except Exception as exc:
+        logger.warning("Failed to count registered detectors: %s", exc)
+        detectors_total = len(set(r["detector"] for r in all_rules))
+
     return {
         "total": len(all_rules),
+        "detectors_total": detectors_total,
         "rules": all_rules,
         "message": "规则通过 YAML 文件管理。修改 security/rules/*.yaml 后调用 POST /rules/reload 热加载。",
     }
@@ -50,13 +62,15 @@ def list_rules(_user: User = Depends(require_login)):
 @router.post("/reload")
 def reload_rules(_admin: User = Depends(require_user_admin)):
     """热加载所有安全规则（无需重启服务）。"""
-    rule_files = ["injection", "jailbreak", "prompt_leak", "memory_poisoning", "tool_injection"]
+    rule_files = ["injection", "jailbreak", "prompt_leak", "memory_poisoning", "tool_injection", "adversarial_suffix"]
     modules_to_reload = [
         "security.detectors.injection",
         "security.detectors.jailbreak",
         "security.detectors.prompt_leak",
         "security.detectors.memory_poisoning",
         "security.detectors.tool_injection",
+        "security.detectors.adversarial_suffix",
+        "security.detectors.encoding_bypass",
     ]
 
     reloaded = []
@@ -69,17 +83,17 @@ def reload_rules(_admin: User = Depends(require_user_admin)):
         importlib.reload(sys.modules["security.rule"])
 
     for rule_file in rule_files:
-        rules = RuleLoader.load(rule_file)
+        rules = RuleRepository.load(rule_file)
         reloaded.append({"file": f"security/rules/{rule_file}.yaml", "count": len(rules)})
 
-    if "security.scanner" in sys.modules:
-        importlib.reload(sys.modules["security.scanner"])
-    from security.scanner import PromptScanner
+    if "security.prompt_scanner" in sys.modules:
+        importlib.reload(sys.modules["security.prompt_scanner"])
+    from security.prompt_scanner import PromptScanner
     get_pipeline().scanner = PromptScanner()
 
     # 同步热加载 RAG 扫描规则（rag/rules.yaml）
     try:
-        from rag.scanner import reload_rules as _reload_rag_rules
+        from rag.document_scanner import reload_rules as _reload_rag_rules
         m_count, s_count = _reload_rag_rules()
         reloaded.append({"file": "rag/rules.yaml", "count": m_count + s_count,
                          "detail": f"{m_count} malicious + {s_count} sensitive"})
@@ -93,7 +107,7 @@ def reload_rules(_admin: User = Depends(require_user_admin)):
 def create_rule(req: RuleCreateRequest, _admin: User = Depends(require_user_admin)):
     """新增规则。同 name（跨文件）已存在则返回 409。"""
     try:
-        RuleLoader.validate_rule_dict({
+        RuleRepository.validate_rule_dict({
             "name": req.name,
             "type": req.type,
             "pattern": req.pattern,
@@ -102,7 +116,7 @@ def create_rule(req: RuleCreateRequest, _admin: User = Depends(require_user_admi
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    file_name = RuleLoader.get_file_for_detector(req.detector)
+    file_name = RuleRepository.get_file_for_detector(req.detector)
     if not file_name:
         raise HTTPException(
             status_code=400,
@@ -112,7 +126,7 @@ def create_rule(req: RuleCreateRequest, _admin: User = Depends(require_user_admi
     if _find_rule_in_files(req.name) is not None:
         raise HTTPException(status_code=409, detail=f"规则名已存在: {req.name}")
 
-    rules = RuleLoader.load_raw(file_name)
+    rules = RuleRepository.load_raw(file_name)
     rules.append({
         "name": req.name,
         "type": req.type,
@@ -120,7 +134,7 @@ def create_rule(req: RuleCreateRequest, _admin: User = Depends(require_user_admi
         "score": req.score,
     })
     try:
-        RuleLoader.save_raw(file_name, rules)
+        RuleRepository.save_raw(file_name, rules)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"规则文件写入失败: {exc}")
 
@@ -145,12 +159,12 @@ def update_rule(rule_name: str, req: RuleUpdateRequest, _admin: User = Depends(r
         None,
     )
     target_detector = req.detector if req.detector else current_detector
-    if req.detector and RuleLoader.get_file_for_detector(req.detector) is None:
+    if req.detector and RuleRepository.get_file_for_detector(req.detector) is None:
         raise HTTPException(
             status_code=400,
             detail=f"未知的 detector: {req.detector}，支持的检测器: {list(DETECTOR_TO_FILE.keys())}",
         )
-    target_file = RuleLoader.get_file_for_detector(target_detector) if target_detector else file_name
+    target_file = RuleRepository.get_file_for_detector(target_detector) if target_detector else file_name
 
     if req.name is not None:
         updated["name"] = req.name
@@ -162,7 +176,7 @@ def update_rule(rule_name: str, req: RuleUpdateRequest, _admin: User = Depends(r
         updated["score"] = req.score
 
     try:
-        RuleLoader.validate_rule_dict(updated)
+        RuleRepository.validate_rule_dict(updated)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -171,12 +185,12 @@ def update_rule(rule_name: str, req: RuleUpdateRequest, _admin: User = Depends(r
         if _find_rule_in_files(final_name) is not None:
             raise HTTPException(status_code=409, detail=f"规则名已存在: {final_name}")
 
-    src_rules = [r for r in RuleLoader.load_raw(file_name) if r.get("name") != rule_name]
-    RuleLoader.save_raw(file_name, src_rules)
+    src_rules = [r for r in RuleRepository.load_raw(file_name) if r.get("name") != rule_name]
+    RuleRepository.save_raw(file_name, src_rules)
 
-    dst_rules = RuleLoader.load_raw(target_file)
+    dst_rules = RuleRepository.load_raw(target_file)
     dst_rules.append(updated)
-    RuleLoader.save_raw(target_file, dst_rules)
+    RuleRepository.save_raw(target_file, dst_rules)
 
     _apply_rule_change_and_reload()
     return {
@@ -193,9 +207,9 @@ def delete_rule(rule_name: str, _admin: User = Depends(require_user_admin)):
         raise HTTPException(status_code=404, detail=f"规则不存在: {rule_name}")
     file_name, _ = found
 
-    rules = [r for r in RuleLoader.load_raw(file_name) if r.get("name") != rule_name]
+    rules = [r for r in RuleRepository.load_raw(file_name) if r.get("name") != rule_name]
     try:
-        RuleLoader.save_raw(file_name, rules)
+        RuleRepository.save_raw(file_name, rules)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"规则文件写入失败: {exc}")
 

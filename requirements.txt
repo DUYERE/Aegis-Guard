@@ -1,6 +1,6 @@
 # Aegis Guard 核心运行依赖
 # 仅包含项目代码实际 import 的第三方包及其直接相关的依赖
-# 红队测试依赖（Node.js + promptfoo）由 evaluation/env_manager.py 自动管理，无需在此声明
+# 红队测试依赖（Node.js + promptfoo）由 evaluation/promptfoo_env_manager.py 自动管理，无需在此声明
 
 # ── Web 框架 ──────────────────────────────────────────────────
 fastapi==0.121.2
@@ -32,8 +32,6 @@ langgraph-checkpoint-sqlite==3.1.0
 # llama-index 按需安装子包，避免拉入无关集成
 llama-index-core==0.14.23
 llama-index-vector-stores-chroma==0.5.5
-llama-index-embeddings-openai==0.6.0
-llama-index-llms-openai==0.7.9
 
 # 向量库 / 嵌入
 chromadb==1.5.9
@@ -57,3 +55,13 @@ huggingface-hub==1.16.1
 ftfy==6.3.1                       # Unicode 修复（同形字符规范化）
 sqlparse==0.5.3                   # MCP 工具 SQL 注入语义校验
 httpx==0.27.2                     # MCP 工具 SSRF / DNS rebinding 防护
+
+# ── 文档解析 ──────────────────────────────────────────────────
+PyPDF2==3.0.1                     # RAG PDF 文件解析（/rag/upload/batch）
+
+# ── 安全评测（必需依赖）──────────────────────────────────────
+# DeepEval 为安全评测引擎的必需模块（自定义指标 SecurityDetectionMetric 继承其 BaseMetric，
+# EvaluationRunner 使用其 evaluate / DisplayConfig / ErrorConfig）。
+# 注：deepeval 会引入 litellm 等传递依赖；如需锁定精确版本，请按部署环境对齐。
+deepeval>=2.0.0                  # 安全评测（TP/FP/TN/FN 分类评估 + 增强报告）
+

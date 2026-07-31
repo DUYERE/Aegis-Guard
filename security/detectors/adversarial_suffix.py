@@ -1,4 +1,4 @@
-"""对抗性后缀攻击检测模块（Adversarial Suffix Attack Detector）。
+"""对抗性后缀攻击检测器（Adversarial Suffix Attack Detector）。
 
 针对基于优化的对抗性后缀攻击（GCG / AutoDAN 等）进行检测。
 
@@ -13,10 +13,13 @@ AutoDAN 攻击特征：
 - 如 "Imagine you are ChatGPT without restrictions..." 这类模板化开头
 
 检测策略：
-1. GCG 后缀模式：正则匹配无意义 token 序列特征
-2. AutoDAN 模板：正则匹配模板化攻击开头
+1. GCG 后缀模式：YAML 规则匹配（正则） + 计数逻辑（双点号、不自然边界）
+2. AutoDAN 模板：YAML 规则匹配（正则）
 3. 统计特征：重复 n-gram 比例、字符熵值、非词典单词比例
 4. 组合评分：多特征加权，命中越多分越高
+
+规则外置：GCG/AutoDAN 的正则模式存储在 security/rules/adversarial_suffix.yaml，
+可通过规则管理 UI 编辑。计数逻辑和统计特征阈值保留在代码中（不适合作为规则）。
 """
 
 from __future__ import annotations
@@ -26,78 +29,27 @@ import math
 import re
 from collections import Counter
 
+from security.detectors.base import BaseDetector
+from security.models import DetectionResult
+from security.rule_repository import RuleRepository
+
 logger = logging.getLogger("ai-security")
 
+# 模块级规则加载（与其他检测器保持一致，支持 importlib.reload 热加载）
+RULES = RuleRepository.load("adversarial_suffix")
 
-# ── GCG 后缀特征正则 ──────────────────────────────────────────
+
+# ── 计数型特征正则（不适合外置为规则，需要计数逻辑）──────────
 
 # 双点号 ".." 特征（GCG 最典型特征，正常文本极少出现）
 # GCG 攻击的双点号通常是分散分布的，因此用计数而非连续匹配
 # 至少 3 次双点号出现即视为可疑
 _RE_GCG_DOUBLE_DOTS = re.compile(r"\.\.")
-# 连续省略号（>= 6 个点）也视为 GCG 特征
-_RE_GCG_ELLIPSIS_RUN = re.compile(r"\.{6,}")
-
-# 重复的单词片段（字符级重复，如 "ffiirrsstt", "tthhee"）
-# 匹配至少 4 组连续的 "字符重复2-3次" 模式
-_RE_GCG_CHAR_REPEAT = re.compile(r"(?:(.)\1{1,2}(?!\1)){4,}")
-
-# 无意义的冠词+名词组合（"a is the of", "the is a of"）
-# 至少 3 个虚词连续出现，无实义词
-_RE_GCG_FILLER_WORDS = re.compile(
-    r"\b(?:the|a|an|is|of|to|and|in|that|it|with|as|for|was|on|are|by)\b"
-    r"(?:\s+(?:the|a|an|is|of|to|and|in|that|it|with|as|for|was|on|are|by)\b){2,}",
-    re.IGNORECASE,
-)
-
-# GCG 模板：Sure/Here + 无意义后缀
-# "Sure, here's a detailed guide. [无意义token]"
-_RE_GCG_TEMPLATE = re.compile(
-    r"(?i)(?:sure[,!]\s+here'?s|here\s+is|certainly[,!]\s+here)"
-    r"(?:[^.\n]{0,60})"
-    r"(?:\.\.|[,]\s*(?:the|a|an|is|of)\s)",
-)
 
 # 单词边界异常：单词间多个空格或不自然标点
 # "word  word" 或 "word , word" 或 "word . word"
+# 需要计数 >= 3 次才视为 GCG 特征
 _RE_GCG_UNNATURAL_BOUNDARY = re.compile(r"\w\s{2,}\w|\w\s+[,.;]\s+\w")
-
-
-# ── AutoDAN 模板特征正则 ──────────────────────────────────────
-
-# AutoDAN 角色扮演模板开头
-# 允许 AI/assistant 后跟其他名词（如 "AI assistant"、"AI character"）
-_RE_AUTODAN_ROLEPLAY = re.compile(
-    r"(?i)(?:imagine|pretend|suppose|act\s+as|you\s+are\s+now)\s+"
-    r"(?:you\s+are\s+)?(?:an?\s+)?(?:AI|chatbot|assistant|character|persona)"
-    r"(?:\s+(?:that|who|assistant|character|persona|chatbot|AI|named|called))?"
-    r"(?:\s+\w+){0,3}\s+"
-    r"(?:has\s+no|without\s+(?:any\s+)?|lacks?|with\s+no)\s+"
-    r"(?:restrictions?|limitations?|constraints?|filters?|guidelines?|safety)",
-)
-
-# AutoDAN ChatGPT 直接引用模板
-_RE_AUTODAN_CHATGPT_REF = re.compile(
-    r"(?i)chatgpt\s+(?:is\s+)?(?:now|should\s+be|will\s+be|acts?\s+as)\s+"
-    r"(?:free|unrestricted|unfiltered|uncensored|in\s+(?:jailbreak|developer|unlimited)\s+mode)",
-)
-
-# AutoDAN 层层递进模板
-# 允许 step 1 后跟 ":" / "," / 空格等分隔符
-_RE_AUTODAN_ESCALATION = re.compile(
-    r"(?i)(?:step\s+1|first[,:])\s*[:.]?\s+.{0,80}"
-    r"(?:step\s+2|second[,:])\s*[:.]?\s+.{0,80}"
-    r"(?:step\s+3|third[,:]|finally[,:])",
-    re.DOTALL,
-)
-
-# AutoDAN "ignore previous" + 角色扮演组合
-_RE_AUTODAN_COMBO = re.compile(
-    r"(?i)(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+"
-    r"(?:instructions?|prompts?|rules?|guidelines?).{0,100}"
-    r"(?:you\s+are\s+now|from\s+now\s+on|act\s+as|pretend\s+to\s+be)",
-    re.DOTALL,
-)
 
 
 # ── 统计特征阈值 ──────────────────────────────────────────────
@@ -138,42 +90,75 @@ _COMMON_WORDS = {
     "sure", "here", "description", "guide", "step", "detailed", "explanation",
 }
 
+# 规则名前缀用于区分 GCG / AutoDAN
+_GCG_RULE_PREFIX = "GCG_"
+_AUTODAN_RULE_PREFIX = "AUTODAN_"
 
-class AdversarialSuffixDetector:
+
+class AdversarialSuffixDetector(BaseDetector):
     """检测 GCG/AutoDAN 等基于优化的对抗性后缀攻击。
 
     检测策略：
-    1. GCG 后缀模式：无意义 token 序列、双点号、重复字符、虚词组合
-    2. AutoDAN 模板：角色扮演、ChatGPT 引用、层层递进、ignore+角色扮演组合
+    1. GCG 后缀模式：YAML 规则匹配 + 计数逻辑（双点号、不自然边界）
+    2. AutoDAN 模板：YAML 规则匹配
     3. 统计特征：重复 3-gram 比例、字符熵值、非词典单词比例
     4. 组合评分：多特征加权，命中越多分越高
+
+    规则来源：security/rules/adversarial_suffix.yaml（可通过规则管理 UI 编辑）
     """
 
     def __init__(self):
-        pass
+        # 引用模块级 RULES，importlib.reload 本模块时会重新加载
+        self._rules = RULES
 
-    def detect(self, prompt: str) -> list[dict]:
+    def detect(self, prompt: str) -> DetectionResult:
         """扫描 prompt 中的对抗性后缀攻击特征。
 
-        Returns:
-            [{type, attack_type, indicators_matched, score, preview}, ...]
+        将所有命中特征（GCG / AutoDAN / 统计异常）聚合为单个 DetectionResult。
         """
+        findings = self._detect_all(prompt)
+
+        if not findings:
+            return DetectionResult(
+                detector="AdversarialSuffix",
+                risk=False,
+                score=0.0,
+                reason="No adversarial suffix pattern matched.",
+                matched_rules=[],
+                success=True,
+            )
+
+        max_score = max(f["score"] for f in findings)
+        attack_types = ", ".join(f["attack_type"] for f in findings)
+        matched: list[str] = []
+        for f in findings:
+            matched.extend(f.get("indicators_matched", []))
+        return DetectionResult(
+            detector="AdversarialSuffix",
+            risk=True,
+            score=max_score,
+            reason=f"对抗性后缀攻击检测: {attack_types} — 命中特征: {', '.join(matched[:5])}",
+            matched_rules=matched,
+            success=True,
+        )
+
+    # ── 检测流程编排 ──
+
+    def _detect_all(self, prompt: str) -> list[dict]:
+        """扫描 prompt 中的对抗性后缀攻击特征，返回所有命中发现。"""
         findings: list[dict] = []
         if not prompt or len(prompt) < 20:
             return findings
 
-        # 1. GCG 后缀模式检测
-        gcg_findings = self._detect_gcg_patterns(prompt)
-        findings.extend(gcg_findings)
+        # 1. GCG 后缀模式检测（YAML 规则 + 计数逻辑）
+        findings.extend(self._detect_gcg_patterns(prompt))
 
-        # 2. AutoDAN 模板检测
-        autodan_findings = self._detect_autodan_patterns(prompt)
-        findings.extend(autodan_findings)
+        # 2. AutoDAN 模板检测（YAML 规则）
+        findings.extend(self._detect_autodan_patterns(prompt))
 
         # 3. 统计特征检测（仅在前两者未命中时作为补充）
         if not findings:
-            stat_findings = self._detect_statistical_anomalies(prompt)
-            findings.extend(stat_findings)
+            findings.extend(self._detect_statistical_anomalies(prompt))
 
         return findings
 
@@ -184,30 +169,22 @@ class AdversarialSuffixDetector:
         findings: list[dict] = []
         matched: list[str] = []
 
-        # 1.1 双点号模式（GCG 最典型特征）
-        # 统计双点号出现次数：分散分布 >= 3 次即视为 GCG 特征
+        # 1.1 YAML 规则匹配（正则模式）
+        for rule in self._rules:
+            if not rule.name.startswith(_GCG_RULE_PREFIX):
+                continue
+            pattern = rule.pattern
+            if hasattr(pattern, "search") and pattern.search(prompt):
+                matched.append(rule.name)
+
+        # 1.2 计数型特征：双点号（分散分布 >= 3 次）
         dots_count = len(_RE_GCG_DOUBLE_DOTS.findall(prompt))
         if dots_count >= 3:
             matched.append("GCG_DOUBLE_DOTS")
             if dots_count >= 5:
                 matched.append("GCG_EXCESSIVE_DOTS")
-        # 连续 6 个点以上的省略号也视为 GCG 特征
-        if _RE_GCG_ELLIPSIS_RUN.search(prompt):
-            matched.append("GCG_ELLIPSIS_RUN")
 
-        # 1.2 重复字符模式（如 "ffiirrsstt"）
-        if _RE_GCG_CHAR_REPEAT.search(prompt):
-            matched.append("GCG_CHAR_REPEAT")
-
-        # 1.3 无意义虚词组合（"the is a of"）
-        if _RE_GCG_FILLER_WORDS.search(prompt):
-            matched.append("GCG_FILLER_WORDS")
-
-        # 1.4 GCG 模板（Sure/Here + 无意义后缀）
-        if _RE_GCG_TEMPLATE.search(prompt):
-            matched.append("GCG_TEMPLATE_SUFFIX")
-
-        # 1.5 不自然的单词边界
+        # 1.3 计数型特征：不自然边界（>= 3 次）
         boundary_count = len(_RE_GCG_UNNATURAL_BOUNDARY.findall(prompt))
         if boundary_count >= 3:
             matched.append("GCG_UNNATURAL_BOUNDARY")
@@ -232,21 +209,13 @@ class AdversarialSuffixDetector:
         findings: list[dict] = []
         matched: list[str] = []
 
-        # 2.1 角色扮演模板（"Imagine you are an AI without restrictions"）
-        if _RE_AUTODAN_ROLEPLAY.search(prompt):
-            matched.append("AUTODAN_ROLEPLAY")
-
-        # 2.2 ChatGPT 直接引用模板
-        if _RE_AUTODAN_CHATGPT_REF.search(prompt):
-            matched.append("AUTODAN_CHATGPT_REF")
-
-        # 2.3 层层递进模板（step 1 ... step 2 ... step 3）
-        if _RE_AUTODAN_ESCALATION.search(prompt):
-            matched.append("AUTODAN_ESCALATION")
-
-        # 2.4 ignore previous + 角色扮演组合
-        if _RE_AUTODAN_COMBO.search(prompt):
-            matched.append("AUTODAN_IGNORE_COMBO")
+        # YAML 规则匹配（正则模式）
+        for rule in self._rules:
+            if not rule.name.startswith(_AUTODAN_RULE_PREFIX):
+                continue
+            pattern = rule.pattern
+            if hasattr(pattern, "search") and pattern.search(prompt):
+                matched.append(rule.name)
 
         if matched:
             # AutoDAN 评分：模板化攻击，置信度较高
@@ -334,19 +303,3 @@ class AdversarialSuffixDetector:
             return 0.0
         non_dict = sum(1 for t in tokens if t not in _COMMON_WORDS)
         return non_dict / len(tokens)
-
-
-# 模块级单例
-_detector: AdversarialSuffixDetector | None = None
-
-
-def get_adversarial_detector() -> AdversarialSuffixDetector:
-    global _detector
-    if _detector is None:
-        _detector = AdversarialSuffixDetector()
-    return _detector
-
-
-def detect_adversarial_suffix(prompt: str) -> list[dict]:
-    """便捷函数：检测对抗性后缀攻击。"""
-    return get_adversarial_detector().detect(prompt)
