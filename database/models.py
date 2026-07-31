@@ -51,7 +51,8 @@ class AuditLog(Base):
     # 人工审核字段（仅 action=REVIEW 的记录需要审核；其他 action 视为 n/a 无需审核）
     # audit_status: pending（待审核）/ approved（审核通过）/ rejected（审核拒绝）/ NULL（未设置，按 action 推断）
     audit_status = Column(String(16), default=None, nullable=True, index=True)
-    auditor_id = Column(Integer, default=None, nullable=True)  # 审核人 user_id
+    # 审核人 user_id，外键引用 users.id；ON DELETE SET NULL 保证删除用户后审计记录保留
+    auditor_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), default=None, nullable=True)
     auditor_note = Column(Text, default="", nullable=True)     # 审核备注
     audited_at = Column(DateTime, default=None, nullable=True)  # 审核时间
 
@@ -129,7 +130,8 @@ class AgentSession(Base):
     __tablename__ = "agent_sessions"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    # 外键引用 users.id；ON DELETE CASCADE 保证删除用户时级联清理其 Agent 会话
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     thread_id = Column(String(128), nullable=False, unique=True, index=True)
     title = Column(String(256), default="新对话")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
@@ -285,10 +287,13 @@ def _migrate_audit_log_columns() -> None:
     """为 audit_logs 表追加人工审核字段（create_all 不会向已存在的表添加新列）。
 
     幂等执行：通过 PRAGMA table_info 检测列是否存在，缺失则 ALTER TABLE ADD COLUMN。
+    auditor_id 添加 REFERENCES users(id) ON DELETE SET NULL，保证删除用户时审计记录保留。
+    audit_status 添加索引，加速按审核状态过滤的查询。
     """
     expected_columns = {
         "audit_status": "VARCHAR(16)",
-        "auditor_id": "INTEGER",
+        # SQLite ALTER TABLE ADD COLUMN 支持 REFERENCES 子句
+        "auditor_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
         "auditor_note": "TEXT",
         "audited_at": "DATETIME",
     }
@@ -297,6 +302,12 @@ def _migrate_audit_log_columns() -> None:
         for col, ddl in expected_columns.items():
             if col not in existing:
                 conn.exec_driver_sql(f"ALTER TABLE audit_logs ADD COLUMN {col} {ddl}")
+        # 为 audit_status 补建索引（幂等：检查索引名是否已存在）
+        indexes = {row[1] for row in conn.exec_driver_sql("PRAGMA index_list(audit_logs)")}
+        if "audit_status" in expected_columns and "ix_audit_logs_audit_status" not in indexes:
+            # 仅在 audit_status 列存在时建索引
+            if "audit_status" in {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(audit_logs)")}:
+                conn.exec_driver_sql("CREATE INDEX ix_audit_logs_audit_status ON audit_logs(audit_status)")
         conn.commit()
 
 
@@ -332,7 +343,7 @@ def _migrate_agent_sessions() -> None:
             conn.exec_driver_sql("""
                 CREATE TABLE agent_sessions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     thread_id VARCHAR(128) NOT NULL UNIQUE,
                     title VARCHAR(256) DEFAULT '新对话',
                     created_at DATETIME,
@@ -346,7 +357,11 @@ def _migrate_agent_sessions() -> None:
 
 
 def _migrate_llm_configs() -> None:
-    """创建 llm_configs 表（幂等）。"""
+    """创建 llm_configs 表（幂等）。
+
+    remark 字段曾遗漏在早期 raw SQL 中，现已在 CREATE TABLE 中补齐；
+    对已用旧版 _migrate_llm_configs 创建表的实例，通过 ALTER TABLE 幂等补列。
+    """
     with engine.connect() as conn:
         tables = {row[0] for row in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
         if "llm_configs" not in tables:
@@ -358,12 +373,18 @@ def _migrate_llm_configs() -> None:
                     api_base_url TEXT NOT NULL,
                     model_name VARCHAR(256) NOT NULL,
                     enabled INTEGER DEFAULT 1 NOT NULL,
+                    remark VARCHAR(256) DEFAULT '',
                     created_at DATETIME,
                     updated_at DATETIME
                 )
             """)
             conn.exec_driver_sql("CREATE INDEX ix_llm_configs_provider ON llm_configs(provider)")
             conn.exec_driver_sql("CREATE INDEX ix_llm_configs_provider_enabled ON llm_configs(provider, enabled)")
+        else:
+            # 兼容旧版（remark 列缺失）：幂等补列
+            existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(llm_configs)")}
+            if "remark" not in existing:
+                conn.exec_driver_sql("ALTER TABLE llm_configs ADD COLUMN remark VARCHAR(256) DEFAULT ''")
         conn.commit()
 
 

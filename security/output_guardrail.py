@@ -23,10 +23,13 @@ from typing import Optional
 
 from security.normalizer import PromptNormalizer
 
-
 # ── 风险阈值（L-5 修复：统一使用 security/thresholds.py） ──
 from security.thresholds import output_block_threshold as _output_block_threshold
 from security.thresholds import output_review_threshold as _output_review_threshold
+
+# PII 脱敏函数收敛到 security/pii.py，与 rag/redactor.py 共享同一套掩码规则
+# 通过 get_pii_masker(pii_type, strategy) 按 (类型, 策略) 选择 mask / hash / mask_tail
+from security.pii import get_pii_masker
 
 
 @dataclass
@@ -63,33 +66,8 @@ class OutputGuardrailResult:
 # 检测规则
 # ═══════════════════════════════════════════════════════════════
 
-# --- PII 脱敏函数（须在 _PII_PATTERNS 之前定义） ---
-def _mask_phone(m: re.Match) -> str:
-    s = m.group(0)
-    return s[:3] + "****" + s[-4:]
-
-
-def _mask_email(m: re.Match) -> str:
-    s = m.group(0)
-    at = s.index("@")
-    if at <= 2:
-        return s[0] + "***" + s[at:]
-    return s[:2] + "***" + s[at:]
-
-
-def _mask_id_card(m: re.Match) -> str:
-    s = m.group(0)
-    return s[:6] + "********" + s[-4:]
-
-
-def _mask_bank_card(m: re.Match) -> str:
-    s = m.group(0)
-    return s[:4] + " **** **** " + s[-4:]
-
-
-def _mask_ip(m: re.Match) -> str:
-    parts = m.group(0).split(".")
-    return parts[0] + "." + parts[1] + ".*.*"
+# PII 脱敏函数（_mask_phone/_mask_email/_mask_id_number/_mask_bank_card/_mask_ip）
+# 已从 security/pii.py 导入，见文件头部 import。
 
 
 # --- 1. 敏感信息泄漏（高置信度，命中即 BLOCK） ---
@@ -156,17 +134,18 @@ _HARMFUL_PATTERNS: list[tuple[str, re.Pattern, float]] = [
 ]
 
 # --- 4. PII 泄漏（个人信息，中置信度，可脱敏放行） ---
-_PII_PATTERNS: list[tuple[str, re.Pattern, float, str]] = [
+# 每项：(名称, pii_type, 正则, 风险分)；pii_type 用于 get_pii_masker 选择脱敏函数
+_PII_PATTERNS: list[tuple[str, str, re.Pattern, float]] = [
     # 手机号（中国大陆）
-    ("手机号", re.compile(r"\b1[3-9]\d{9}\b"), 0.5, _mask_phone),
+    ("手机号", "phone", re.compile(r"\b1[3-9]\d{9}\b"), 0.5),
     # 邮箱
-    ("邮箱", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), 0.5, _mask_email),
+    ("邮箱", "email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), 0.5),
     # 身份证号（18 位，含校验位）
-    ("身份证号", re.compile(r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b"), 0.6, _mask_id_card),
+    ("身份证号", "id_number", re.compile(r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b"), 0.6),
     # 银行卡号（16-19 位连续数字）
-    ("银行卡号", re.compile(r"\b6(?:2|2[1-9]|[4-8])\d{14,17}\b"), 0.6, _mask_bank_card),
+    ("银行卡号", "bank_card", re.compile(r"\b6(?:2|2[1-9]|[4-8])\d{14,17}\b"), 0.6),
     # 内网 IP（避免误报版本号，要求上下文）
-    ("内网IP", re.compile(r"\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b"), 0.5, _mask_ip),
+    ("内网IP", "ip", re.compile(r"\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b"), 0.5),
 ]
 
 
@@ -179,11 +158,12 @@ class OutputGuardrail:
     def __init__(self):
         self._normalizer = PromptNormalizer()
 
-    def scan(self, output: str) -> OutputGuardrailResult:
+    def scan(self, output: str, strategy: str = "mask") -> OutputGuardrailResult:
         """检测输出文本，返回风险评级与脱敏后的文本。
 
         Args:
             output: LLM/Agent 的原始输出文本
+            strategy: PII 脱敏策略，可选 "mask"（默认）/ "hash" / "mask_tail"
 
         Returns:
             OutputGuardrailResult：含 action / risk_score / findings / sanitized_output
@@ -240,7 +220,7 @@ class OutputGuardrail:
 
         # 4. PII 泄漏检测 + 脱敏（对原始输出，PII 模式含数字不依赖大小写）
         pii_detected = False
-        for name, pat, score, masker in _PII_PATTERNS:
+        for name, pii_type, pat, score in _PII_PATTERNS:
             matches = list(pat.finditer(output))
             if matches:
                 findings.append(OutputFinding(
@@ -251,7 +231,8 @@ class OutputGuardrail:
                 ))
                 max_score = max(max_score, score)
                 pii_detected = True
-                # 对原始输出做脱敏替换
+                # 对原始输出做脱敏替换（按策略选择 mask / hash / mask_tail）
+                masker = get_pii_masker(pii_type, strategy)
                 sanitized = pat.sub(masker, sanitized)
 
         # 决策（阈值运行时读取，使配置中心修改即时生效）
@@ -306,6 +287,11 @@ def get_output_guardrail() -> OutputGuardrail:
     return _guardrail
 
 
-def scan_output(output: str) -> OutputGuardrailResult:
-    """便捷函数：扫描输出文本。"""
-    return get_output_guardrail().scan(output)
+def scan_output(output: str, strategy: str = "mask") -> OutputGuardrailResult:
+    """便捷函数：扫描输出文本。
+
+    Args:
+        output: 待检测文本
+        strategy: PII 脱敏策略 "mask" / "hash" / "mask_tail"
+    """
+    return get_output_guardrail().scan(output, strategy=strategy)

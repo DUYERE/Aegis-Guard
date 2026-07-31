@@ -26,6 +26,11 @@ services:
       # 留空会导致每次容器重启都生成新密钥，所有已签发 token 立即失效。
       # 从 .env 读取；若未设置则此处会抛错阻止启动（${VAR:?err} 语法）。
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env (e.g. openssl rand -hex 32)}
+      # HF_ENDPOINT：HuggingFace 模型下载源。
+      # 默认 huggingface.co（直连稳定，huggingface_hub 1.16.1 兼容良好）。
+      # 国内若无法直连 huggingface.co，可在 .env 设置 HF_ENDPOINT=https://hf-mirror.com。
+      # 注：1.16.1 对 hf-mirror.com 的 308 重定向兼容正常；1.25.x 才有严格的 308 校验问题。
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
     volumes:
       # 数据库 / API Key / checkpoints
       - ./data:/app/data

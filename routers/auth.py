@@ -5,7 +5,6 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from typing import Optional
 from sqlalchemy.orm import Session
 
-from audit.logger import AuditLogger
 from core.instances import logger, get_rate_limiter
 from core.schemas import (
     AdminResetPasswordRequest,
@@ -16,7 +15,7 @@ from core.schemas import (
 )
 from core.utils import _user_to_dict
 from database.models import get_db
-from security.auth import generate_api_key, list_api_keys, revoke_api_key
+from security.api_key import generate_api_key, list_api_keys, revoke_api_key
 from security.password_policy import (
     admin_unlock_user,
     evaluate_strength,
@@ -29,7 +28,6 @@ from security.password_policy import (
     register_successful_login,
 )
 from security.user_auth import (
-    authenticate as user_authenticate,
     create_token as create_user_token,
     record_login,
     verify_password,

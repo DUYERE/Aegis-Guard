@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from audit.logger import AuditLogger
 from core.utils import _parse_audit_date_range
 from database.models import AuditLog, get_db
-from security.exporter import DataExporter
+from security.ops.exporter import DataExporter
 from security.user_auth import require_login, require_user_admin, User
 
 router = APIRouter(prefix="/audit", tags=["audit"])

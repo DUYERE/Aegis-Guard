@@ -7,17 +7,13 @@
 所有密钥经 system_settings 表持久化，DB 优先于环境变量，重启后仍生效。
 """
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from typing import Dict, List, Any
+from typing import Dict, Any
 
 from core.config_store import list_settings, update_settings
+from core.schemas import ConfigUpdateBody
 from security.user_auth import require_user_admin, User
 
 router = APIRouter(prefix="/api/config", tags=["config"])
-
-
-class ConfigUpdateBody(BaseModel):
-    items: Dict[str, Any]
 
 
 @router.get("")
@@ -37,7 +33,7 @@ def put_config(body: ConfigUpdateBody, _admin: User = Depends(require_user_admin
     # 热加载：webhook 配置变更后无需重启即可生效
     if any(k.startswith("WEBHOOK_") for k in updated):
         try:
-            from security.webhook import notifier
+            from security.ops.webhook import notifier
             notifier.reload()
         except Exception:
             pass  # 热加载失败不影响配置已落库

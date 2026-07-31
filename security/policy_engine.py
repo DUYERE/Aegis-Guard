@@ -1,5 +1,3 @@
-import os
-
 from security.models import PolicyDecision, RiskReport
 from security.thresholds import block_threshold, review_threshold
 
@@ -8,7 +6,7 @@ class PolicyEngine:
     """策略决策引擎：根据 RiskReport 判定 ALLOW / REVIEW / BLOCK。
 
     L-5 修复：阈值统一收敛到 security/thresholds.py，
-    消除与 risk_merger.py 各自定义不同配置 key 的不一致。
+    消除与 risk_engine.py 各自定义不同配置 key 的不一致。
     """
 
     def decide(self, report: RiskReport) -> PolicyDecision:

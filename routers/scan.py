@@ -3,26 +3,19 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request, HTTPException
-from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from audit.logger import AuditLogger
 from config import Config
 from core.instances import get_pipeline, get_rate_limiter
 from core.utils import _emit_ws_event
-from core.schemas import BatchScanRequest
+from core.schemas import BatchScanRequest, OutputScanRequest
 from database.models import get_db
 from security.models import PromptRequest, ScanResponse
-from security.user_auth import require_login, require_api_access, ApiKeyUser, User
-from security.webhook import notifier as webhook_notifier
+from security.user_auth import require_api_access, ApiKeyUser, User
+from security.ops.webhook import notifier as webhook_notifier
 
-router = APIRouter(tags=["scan"])
-
-
-class OutputScanRequest(BaseModel):
-    """输出护栏扫描请求。"""
-    output: str = Field(..., description="待检测的 LLM/Agent 输出文本")
-    max_length: int = Field(10000, description="最大允许长度")
+router = APIRouter(prefix="/scan", tags=["scan"])
 
 
 def _get_scan_llm(model_id: Optional[int] = None):
@@ -38,7 +31,7 @@ def _get_scan_llm(model_id: Optional[int] = None):
     return None
 
 
-@router.post("/scan", response_model=ScanResponse)
+@router.post("", response_model=ScanResponse)
 def scan_prompt(
     request_data: PromptRequest,
     req: Request,
@@ -98,7 +91,7 @@ def scan_prompt(
     )
 
 
-@router.post("/scan/batch")
+@router.post("/batch")
 def batch_scan(
     body: BatchScanRequest,
     req: Request,
@@ -132,7 +125,7 @@ def batch_scan(
 
 # ═══════════════════════════════════════════════ 输出护栏
 
-@router.post("/scan/output")
+@router.post("/output")
 async def scan_output(
     body: OutputScanRequest,
     current_user: User | ApiKeyUser = Depends(require_api_access),
@@ -150,7 +143,7 @@ async def scan_output(
     if len(body.output) > body.max_length:
         raise HTTPException(status_code=400, detail=f"output exceeds max length {body.max_length}")
 
-    result = _scan_output(body.output)
+    result = _scan_output(body.output, strategy=body.strategy)
     return {
         "action": result.action,
         "risk_score": round(result.risk_score, 4),

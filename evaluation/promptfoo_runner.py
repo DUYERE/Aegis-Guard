@@ -1,7 +1,7 @@
 """promptfoo 红队测试运行器。
 
 本模块仅负责"运行 promptfoo 测试并解析结果"，环境检测与安装已委托给
-``evaluation.env_manager.PromptfooEnvManager``，从而：
+``evaluation.promptfoo_env_manager.PromptfooEnvManager``，从而：
 
 1. 每次重启或换环境时，``PromptfooEnvManager`` 会自动检测并按需安装 Node.js
    与 promptfoo（不污染系统环境），无需用户手动操作。
@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from evaluation.env_manager import PromptfooEnvManager
+from evaluation.promptfoo_env_manager import PromptfooEnvManager
 
 logger = logging.getLogger("ai-security")
 

@@ -14,13 +14,14 @@ DETECTOR_TO_FILE: dict[str, str] = {
     "PromptLeakDetector": "prompt_leak",
     "MemoryPoisoningDetector": "memory_poisoning",
     "ToolInjectionDetector": "tool_injection",
+    "AdversarialSuffixDetector": "adversarial_suffix",
 }
 
 # 合法的规则类型
 VALID_RULE_TYPES = {"keyword", "regex"}
 
 
-class RuleLoader:
+class RuleRepository:
 
     @staticmethod
     def load(rule_file: str) -> list[Rule]:

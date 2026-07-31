@@ -7,6 +7,7 @@ MCP (Model Context Protocol) Tool — 安全集成模块。
 from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+import ast
 import json
 import re
 import os
@@ -110,9 +111,56 @@ class MCPToolDefinition:
 # ═══════════════════════════════════════════════════════════════
 
 def _handler_calculator(expression: str) -> str:
-    """安全算术求值，委托给 register.py 的 _calculator（基于 AST 白名单）。"""
-    from agent.tools.register import _calculator
-    return _calculator(expression)
+    """安全算术求值：基于 AST 白名单节点求值，仅支持 + - * / ** % 和括号、数字。
+
+    彻底替代 eval（即使限制字符集，eval 仍可能被构造出危险表达式）。
+    """
+    import ast
+    import operator as _op
+
+    _CALC_BIN_OPS = {
+        ast.Add: _op.add,
+        ast.Sub: _op.sub,
+        ast.Mult: _op.mul,
+        ast.Div: _op.truediv,
+        ast.Mod: _op.mod,
+        ast.Pow: _op.pow,
+        ast.FloorDiv: _op.floordiv,
+    }
+    _CALC_UNARY_OPS = {
+        ast.UAdd: _op.pos,
+        ast.USub: _op.neg,
+    }
+
+    def _calc_eval(node: ast.AST):
+        """递归求值 AST 节点，仅允许数字与基础算术运算符。"""
+        if isinstance(node, ast.Expression):
+            return _calc_eval(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                return node.value
+            raise ValueError("不支持的常量类型")
+        if isinstance(node, ast.BinOp):
+            op_fn = _CALC_BIN_OPS.get(type(node.op))
+            if op_fn is None:
+                raise ValueError(f"不支持的运算符: {type(node.op).__name__}")
+            return op_fn(_calc_eval(node.left), _calc_eval(node.right))
+        if isinstance(node, ast.UnaryOp):
+            op_fn = _CALC_UNARY_OPS.get(type(node.op))
+            if op_fn is None:
+                raise ValueError(f"不支持的一元运算符: {type(node.op).__name__}")
+            return op_fn(_calc_eval(node.operand))
+        raise ValueError(f"不支持的节点类型: {type(node).__name__}")
+
+    allowed = set("0123456789+-*/(). %")
+    if not all(c in allowed for c in expression):
+        return "Error: invalid characters in expression"
+    try:
+        tree = ast.parse(expression, mode="eval")
+        result = _calc_eval(tree)
+        return str(result)
+    except Exception as exc:
+        return f"Error: {exc}"
 
 
 def _handler_rag_query(query: str, top_k: int = 5) -> str:
@@ -135,7 +183,7 @@ def _handler_rag_query(query: str, top_k: int = 5) -> str:
     combined_content = "\n\n---\n\n".join(d.get("content", "") for d in docs)
     scan_warnings: list[str] = []
     try:
-        from security.scanner import PromptScanner
+        from security.prompt_scanner import PromptScanner
         scanner = PromptScanner()
         scan_results = scanner.scan(combined_content)
         for sr in scan_results:
@@ -543,7 +591,6 @@ def _ast_check_code_safety(code: str) -> str:
     拒绝：导入语句、危险内置函数调用、dunder 属性访问、动态属性构造、
     compile+eval 组合调用链。
     """
-    import ast
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
@@ -695,7 +742,6 @@ def _handler_code_exec(language: str, code: str) -> str:
     if ast_reason:
         return f"[code_exec] 拒绝危险代码（AST）：{ast_reason}"
 
-    import subprocess
     # 仅透传 Python 进程启动所需的最小环境变量集
     # Windows 下 SYSTEMROOT 缺失会导致 _Py_HashRandomization_Init 失败
     # H-2 修复：移除 PYTHONPATH / PYTHONHOME，防止攻击者通过
@@ -746,6 +792,12 @@ def _handler_email_send(to: str, subject: str, body: str) -> str:
 
     if not (to and subject and body):
         return "[email_send] 收件人/主题/正文不能为空"
+
+    # CRLF 注入防护：subject/to 中的 \r\n 可注入额外邮件头（BCC 等）或拆分邮件正文
+    # 拒绝包含换行符的输入，而非尝试过滤（避免遗漏 Unicode 换行变体）
+    for _field_name, _field_val in (("收件人", to), ("主题", subject)):
+        if "\r" in _field_val or "\n" in _field_val:
+            return f"[email_send] {_field_name}不能包含换行符（CRLF 注入防护）"
 
     try:
         import smtplib
@@ -957,11 +1009,11 @@ class MCPSecurityScanner:
         # 3. 参数格式校验
         schema = tool.input_schema
         if schema.get("required"):
-            for field in schema["required"]:
-                if field not in arguments or not arguments[field]:
+            for req_field in schema["required"]:
+                if req_field not in arguments or not arguments[req_field]:
                     findings.append({
                         "type": "missing_required",
-                        "detail": f"Missing required field: {field}",
+                        "detail": f"Missing required field: {req_field}",
                     })
                     max_risk = max(max_risk, 0.5)
 

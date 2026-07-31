@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 from database.models import AuditLog
 
 

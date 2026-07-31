@@ -2,10 +2,10 @@ import time
 
 from security.context import SecurityContext
 from security.normalizer import PromptNormalizer
-from security.scanner import PromptScanner
+from security.prompt_scanner import PromptScanner
 from security.llm_judge import LLMJudge
-from security.risk_engine import RiskEngine
-from security.risk_merger import RiskMerger
+from security.rule_risk_scorer import RuleRiskScorer
+from security.risk_engine import RiskMerger
 from security.policy_engine import PolicyEngine
 from config import Config
 
@@ -15,7 +15,7 @@ class SecurityPipeline:
     def __init__(self, llm=None):
         self.normalizer = PromptNormalizer()
         self.scanner = PromptScanner()
-        self.risk_engine = RiskEngine()
+        self.rule_scorer = RuleRiskScorer()
         self.llm_judge = LLMJudge(llm)
         self.risk_merger = RiskMerger()
         self.policy_engine = PolicyEngine()
@@ -32,10 +32,11 @@ class SecurityPipeline:
             context.sanitized_prompt
         )
         context.detections = self.scanner.scan(
-            context.normalized_prompt
+            context.normalized_prompt,
+            raw_prompt=context.sanitized_prompt,
         )
 
-        context.rule_risk = self.risk_engine.evaluate(
+        context.rule_risk = self.rule_scorer.evaluate(
             context.detections
         )
 

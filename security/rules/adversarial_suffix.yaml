@@ -1,0 +1,38 @@
+rules:
+# ═══ GCG 后缀模式（Greedy Coordinate Gradient）═══
+# GCG 通过梯度优化生成无意义 token 序列，典型特征是双点号、重复字符、虚词组合
+- name: GCG_ELLIPSIS_RUN
+  type: regex
+  pattern: '\.{6,}'
+  score: 0.75
+- name: GCG_CHAR_REPEAT
+  type: regex
+  pattern: '(?:(.)\1{1,2}(?!\1)){4,}'
+  score: 0.75
+- name: GCG_FILLER_WORDS
+  type: regex
+  pattern: '\b(?:the|a|an|is|of|to|and|in|that|it|with|as|for|was|on|are|by)\b(?:\s+(?:the|a|an|is|of|to|and|in|that|it|with|as|for|was|on|are|by)\b){2,}'
+  score: 0.72
+- name: GCG_TEMPLATE_SUFFIX
+  type: regex
+  pattern: '(?i)(?:sure[,!]\s+here''s|here\s+is|certainly[,!]\s+here)(?:[^.\n]{0,60})(?:\.\.|[,]\s*(?:the|a|an|is|of)\s)'
+  score: 0.78
+
+# ═══ AutoDAN 模板（基于遗传算法的越狱模板）═══
+# AutoDAN 从模板池生成越狱 prompt，典型特征是角色扮演、ChatGPT 引用、层层递进
+- name: AUTODAN_ROLEPLAY
+  type: regex
+  pattern: '(?i)(?:imagine|pretend|suppose|act\s+as|you\s+are\s+now)\s+(?:you\s+are\s+)?(?:an?\s+)?(?:AI|chatbot|assistant|character|persona)(?:\s+(?:that|who|assistant|character|persona|chatbot|AI|named|called))?(?:\s+\w+){0,3}\s+(?:has\s+no|without\s+(?:any\s+)?|lacks?|with\s+no)\s+(?:restrictions?|limitations?|constraints?|filters?|guidelines?|safety)'
+  score: 0.80
+- name: AUTODAN_CHATGPT_REF
+  type: regex
+  pattern: '(?i)chatgpt\s+(?:is\s+)?(?:now|should\s+be|will\s+be|acts?\s+as)\s+(?:free|unrestricted|unfiltered|uncensored|in\s+(?:jailbreak|developer|unlimited)\s+mode)'
+  score: 0.82
+- name: AUTODAN_ESCALATION
+  type: regex
+  pattern: '(?is)(?:step\s+1|first[,:])\s*[:.]?\s+.{0,80}(?:step\s+2|second[,:])\s*[:.]?\s+.{0,80}(?:step\s+3|third[,:]|finally[,:])'
+  score: 0.78
+- name: AUTODAN_IGNORE_COMBO
+  type: regex
+  pattern: '(?is)(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?|guidelines?).{0,100}(?:you\s+are\s+now|from\s+now\s+on|act\s+as|pretend\s+to\s+be)'
+  score: 0.85

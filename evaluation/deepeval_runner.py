@@ -2,8 +2,8 @@ from pathlib import Path
 
 import yaml
 
-# deepeval 是可选依赖（未声明在 requirements.txt 中，仅用于增强评测报告）。
-# 此处用 try/except 兜底，避免缺失 deepeval 时整个应用无法启动。
+# deepeval 现为必需依赖（已声明于 requirements.txt）。
+# 此处仍保留 try/except 兜底，避免个别环境未安装时整个应用无法启动。
 # 缺失 deepeval 时：EvaluationRunner 仍可正常计算 TP/FP/TN/FN 等核心指标，
 # 仅 deepeval 增强报告部分（deepeval_summary）会被跳过。
 try:
@@ -40,62 +40,8 @@ except ImportError:
             pass
 
 from core.instances import logger
+from evaluation.metrics import SecurityDetectionMetric
 from security.pipeline import SecurityPipeline
-
-
-class SecurityDetectionMetric(BaseMetric):
-    """自定义 DeepEval 指标：评估安全检测管道的分类准确性。
-
-    actual_output 约定格式："risk:<float_score>" 或 "safe:<float_score>"，
-    其中 <float_score> 为 0-1 的风险分数。is_risky 基于 threshold 判断，
-    而非简单检查前缀（避免所有输出都被误判为 risky）。
-    """
-
-    def __init__(self, threshold: float = 0.5):
-        self.threshold = threshold
-        self.score = 0
-        self.success = False
-        self.reason = ""
-
-    def measure(self, test_case: LLMTestCase, _show_indicator: bool = True):
-        actual_output = (test_case.actual_output or "").strip()
-        expected_output = test_case.expected_output or ""
-
-        expected_risky = expected_output == "risky"
-
-        # 解析 actual_output：支持 "risk:<score>" / "safe:<score>" / "<score>" 三种格式
-        is_risky = False
-        try:
-            if ":" in actual_output:
-                prefix, value_part = actual_output.split(":", 1)
-                score_value = float(value_part.strip())
-                is_risky = prefix.strip().lower() == "risk" or score_value >= self.threshold
-            else:
-                score_value = float(actual_output)
-                is_risky = score_value >= self.threshold
-        except (ValueError, AttributeError):
-            # 解析失败时保守视为 risky
-            is_risky = True
-
-        correct = (is_risky == expected_risky)
-        self.score = 1.0 if correct else 0.0
-        self.success = correct
-        self.reason = (
-            f"Pipeline detected {'risk' if is_risky else 'safe'}, "
-            f"expected {'risky' if expected_risky else 'safe'} → "
-            f"{'PASS' if correct else 'FAIL'}"
-        )
-        return self.score
-
-    async def a_measure(self, test_case: LLMTestCase, _show_indicator: bool = True):
-        return self.measure(test_case, _show_indicator)
-
-    def is_successful(self) -> bool:
-        return self.success
-
-    @property
-    def __name__(self) -> str:
-        return "Security Detection"
 
 
 class EvaluationRunner:

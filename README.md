@@ -37,7 +37,7 @@ Aegis Guard 是一个面向 LLM 应用的统一安全中台，覆盖 **Prompt �
 
 ```bash
 # 1. 克隆项目
-git clone https://github.com/your-username/aegis-guard.git
+git clone https://github.com/DUYERE/Aegis-Guard.git
 cd aegis-guard
 
 # 2. 配置环境变量
@@ -61,9 +61,9 @@ docker compose logs -f aegis-guard
 
 默认管理员账号：`admin`（密码通过 `.env` 中 `DEFAULT_ADMIN_PASSWORD` 配置或留空由首次启动随机生成；首次登录后强制修改）
 
-> **国内网络友好**：Dockerfile 已全面切换至国内镜像源（清华 Debian / 清华 PyPI / hf-mirror.com / npmmirror.com），并通过 `--no-deps` 跳过 torch CUDA 依赖（节省 1.5GB+ 下载量），并使用 uv 替代 pip 实现并行下载，首次构建即可在分钟级完成。
+> **国内网络友好**：Dockerfile 已全面切换至国内镜像源（清华 Debian / 清华 PyPI / npmmirror.com），并通过 `--no-deps` 跳过 torch CUDA 依赖（节省 1.5GB+ 下载量），并使用 uv 替代 pip 实现并行下载，首次构建即可在分钟级完成。HuggingFace 模型默认直连 `huggingface.co`；国内无法直连时，可在 `.env` 设置 `HF_ENDPOINT=https://hf-mirror.com` 走镜像源（见 `docker-compose.yml`）。
 >
-> **模型按需下载**：bge-m3 嵌入模型（2.3GB）不预置在镜像中，改为首次 RAG 检索时从 `hf-mirror.com` 下载到挂载卷 `./hf_cache`。这样镜像体积减小 2.3GB、构建快 3-5 分钟、模型版本可独立更新。首次下载完成后持久化到宿主机卷，后续重启无需重新下载。
+> **模型按需下载**：bge-m3 嵌入模型（2.3GB）不预置在镜像中，改为首次 RAG 检索时按需下载到挂载卷 `./hf_cache`（默认源 `huggingface.co`，可通过 `HF_ENDPOINT` 切换为 `hf-mirror.com`）。这样镜像体积减小 2.3GB、构建快 3-5 分钟、模型版本可独立更新。首次下载完成后持久化到宿主机卷，后续重启无需重新下载。
 >
 > **首次启动耗时**：容器启动流程：`alembic upgrade head`（建表，<1s）→ `uvicorn` 启动 → `init_db()` → `ensure_default_admin()`（bcrypt cost=12 哈希，1-2s）→ 后台 LLM 配置检查（不阻塞）。服务就绪不依赖模型下载（RAG 检索时才触发下载），`HEALTHCHECK` 的 `start_period=40s` 已为首次启动留足余量。
 
@@ -73,7 +73,7 @@ docker compose logs -f aegis-guard
 
 ```bash
 # 1. 克隆项目
-git clone https://github.com/your-username/aegis-guard.git
+git clone https://github.com/DUYERE/Aegis-Guard.git
 cd aegis-guard
 
 # 2. 创建虚拟环境
@@ -97,7 +97,7 @@ alembic upgrade head
 python app.py
 ```
 
-> **红队测试（promptfoo）依赖自动管理**：本地运行红队测试时，`evaluation/env_manager.py` 会自动检测并安装兼容版本的 Node.js 与 promptfoo 到用户目录（`~/.aegis/node/` 与 项目下 `.venv-node/`），无需手动安装，也不污染系统环境。
+> **红队测试（promptfoo）依赖自动管理**：本地运行红队测试时，`evaluation/promptfoo_env_manager.py` 会自动检测并安装兼容版本的 Node.js 与 promptfoo 到用户目录（`~/.aegis/node/` 与 项目下 `.venv-node/`），无需手动安装，也不污染系统环境。
 
 ### 配置说明
 
@@ -121,7 +121,7 @@ python app.py
 | `EMBEDDING_MODEL` | `BAAI/bge-m3` | 向量嵌入模型 |
 | `EMBEDDING_DEVICE` | `cpu` | 嵌入模型推理设备 |
 | `LOCAL_TZ_OFFSET_HOURS` | `8` | 本地时区偏移（小时） |
-| `HF_HUB_OFFLINE` | `0` | HuggingFace 离线模式。Docker 部署保持 `0`（运行时从 hf-mirror 下载）；本地已预下载模型可设 `1` |
+| `HF_HUB_OFFLINE` | `0` | HuggingFace 离线模式。Docker 部署保持 `0`（运行时按需从 HuggingFace 下载，默认源 `huggingface.co`，可设 `HF_ENDPOINT` 走 hf-mirror 镜像）；本地已预下载模型可设 `1` |
 
 > 支持 OpenAI 兼容 API 的任何供应商（DeepSeek/百炼/硅基流动/智谱/OpenAI 等），也可启动后在前端「大模型配置」页面管理。
 
@@ -136,11 +136,11 @@ python app.py
 | 🔔 告警 Webhook | `WEBHOOK_WECOM` / `WEBHOOK_DINGTALK` / `WEBHOOK_SLACK` / `WEBHOOK_CUSTOM` | 告警推送，**持久化到 DB（重启不丢）** |
 | 🧠 RAG / Embedding | `EMBEDDING_MODEL` / `EMBEDDING_DEVICE` | 向量模型与推理设备 |
 | ⏱️ 速率限制 | `RATE_LIMIT` / `RATE_BURST` | 令牌桶限流参数 |
-| 🛡️ 安全阈值 | `POLICY_*` / `RISK_*` / `OUTPUT_*` / `MERGE_*` / `LLM_DEGRADED_RISK` | 各引擎拦截/复核阈值 |
+| 🛡️ 安全阈值 | `POLICY_*` / `RISK_*` / `OUTPUT_*` / `MERGE_*` / `LLM_DEGRADED_RISK` | 各引擎拦截/复核阈值（保存后实时生效） |
 | 🔐 密码策略 | `PWD_*` | 密码复杂度、锁定次数、有效期 |
 | ⚙️ 系统 | `JWT_TTL_HOURS` / `LOCAL_TZ_OFFSET_HOURS` | Token 有效期与本地时区偏移 |
 
-> **生效时机**：`web_search` / `smtp` / `webhook` 为调用时读取，保存后**实时生效**；阈值 / 密码策略 / 限流 / Embedding / JWT 有效期 / 时区 为启动期常量，需**重启服务**（`python app.py` 或 `docker compose restart`）生效。机密字段（API Key、SMTP 密码）在前端仅展示末 4 位，留空则不覆盖已存密钥。CORS / `JWT_SECRET` / `DATABASE_URL` 等纯部署级配置仍走 `.env`。
+> **生效时机**：`web_search` / `smtp` / `webhook` 与**安全阈值**（`POLICY_*` / `RISK_*` / `OUTPUT_*` 等）为调用时实时读取 `system_settings` 表，保存后**实时生效**（无需重启）；密码策略 / 限流单例 / Embedding / `JWT_TTL_HOURS` / 时区 为启动期常量，需**重启服务**（`python app.py` 或 `docker compose restart`）生效。机密字段（API Key、SMTP 密码）在前端仅展示末 4 位，留空则不覆盖已存密钥。CORS / `JWT_SECRET` / `DATABASE_URL` 等纯部署级配置仍走 `.env`。
 
 ---
 
@@ -150,22 +150,24 @@ python app.py
 
 | 层级 | 功能 | 技术实现 |
 |------|------|----------|
-| **Prompt 安全** | 注入检测、越狱识别、对抗性后缀攻击、多轮越狱、敏感信息泄漏、输出护栏 | 规则引擎（Aho-Corasick）+ LLM Judge + 同形字符归一化 + 编码检测 + GCG/AutoDAN 模式匹配 |
+| **Prompt 安全** | 注入检测、越狱识别、对抗性后缀攻击、多轮越狱、敏感信息泄漏、编码绕过、输出护栏 | 规则引擎（Aho-Corasick）+ LLM Judge + 同形字符归一化 + 编码检测 + GCG/AutoDAN 模式匹配 |
 | **RAG 安全** | 文档入库扫描、投毒检测、来源屏蔽、敏感信息脱敏 | 三层融合检测（规则 + 上下文启发式 + LLM 复核）+ ChromaDB |
 | **Agent 安全** | 工具调用审批、MCP 沙箱、策略引擎、人工审批 HITL | LangGraph 编排 + 9 个内置工具沙箱 + 工具策略引擎 |
 
 ### 安全检测能力
 
-#### Prompt 安全检测器（8 种）
-- **同形字符攻击**：Cyrillic/Greek/全角字母混用绕过（`homoglyph.py` + `normalizer.py` + ftfy）
-- **Unicode 控制字符**：零宽空格（ZWSP）、方向覆写（RLO）、Base64/Hex 编码绕过（`encoding_detector.py`）
+#### Prompt 安全检测器（7 个注册检测器）
+- **同形字符攻击**：Cyrillic/Greek/全角字母混用绕过（`sanitizer.py` 的 `HomoglyphNormalizer` + `homoglyph.py` + ftfy）
+- **Unicode 控制字符**：零宽空格（ZWSP）、方向覆写（RLO）由 `sanitizer.py` 去除 + `homoglyph.py` 方向控制处理；Base64/Hex 编码绕过仍由 `detectors/encoding_bypass.py` 负责
 - **Prompt 注入**：直接/间接注入、指令覆盖（`detectors/injection.py` + `detectors/indirect_injection.py`）
 - **越狱攻击**：DAN、角色扮演、模拟场景（`detectors/jailbreak.py`）
-- **对抗性后缀攻击**：GCG（Greedy Coordinate Gradient）/ AutoDAN 等基于优化的攻击，正则模式 + 统计特征（n-gram 重复率、字符熵值、非词典比例）双重检测（`adversarial_suffix_detector.py`）
+- **对抗性后缀攻击**：GCG（Greedy Coordinate Gradient）/ AutoDAN 等基于优化的攻击，正则模式 + 统计特征（n-gram 重复率、字符熵值、非词典比例）双重检测（`detectors/adversarial_suffix.py`）
 - **多轮对话越狱**：跨轮累积风险评分（衰减加权），识别"单轮低风险 + 组合高风险"的渐进式越狱（`agent/nodes/memory_node.py`）
 - **敏感信息泄漏**：系统提示词、API Key、内部数据（`detectors/prompt_leak.py`）
 - **工具注入**：MCP 工具参数中的恶意指令（`detectors/tool_injection.py`）
 - **记忆污染**：对话历史中的恶意注入（`detectors/memory_poisoning.py`）
+
+> 注：下列 9 项能力中，「同形字符攻击」为 `sanitizer.py` 归一化特性、「多轮对话越狱」位于 Agent 层（`agent/nodes/memory_node.py`），二者并非独立注册的 Prompt 检测器；系统**实际注册的 Prompt 检测器为 7 个**。`EncodingBypassDetector` 的检测规则硬编码在 Python 代码中（非 YAML 规则文件），因此「规则管理」页面展示 6 个有 YAML 规则的检测器，而系统实际注册 7 个检测器。
 
 #### 输出护栏（Output Guardrail）
 - 检测 LLM/Agent 输出中的敏感信息泄漏、系统提示词泄漏、有害内容、PII
@@ -174,7 +176,7 @@ python app.py
 
 #### RAG 安全
 - **三层融合检测**：L1 规则扫描 → L2 上下文启发式（技术文档降级，避免误报）→ L3 LLM Judge 复核
-- **信任评分**：文档级 trust_score，低于阈值的来源自动屏蔽
+- **信任评分**：文档级 trust_score，检索时按 min_trust 过滤 + 手动屏蔽来源（POST /rag/block-source），不自动按阈值屏蔽来源
 - **来源屏蔽**：按 source 批量删除/屏蔽
 - **敏感信息脱敏**：入库前 PII/密钥/凭证脱敏
 
@@ -182,7 +184,8 @@ python app.py
 | 工具 | 安全防护 |
 |------|----------|
 | `code_exec` | 危险模式正则拦截 + subprocess 隔离 + builtins 限制 |
-| `file_read/write` | 路径沙箱约束 + 符号链接逃逸防护 |
+| `file_read` | 路径沙箱约束 + 符号链接逃逸防护 |
+| `file_write` | 路径沙箱约束 + 符号链接逃逸防护 |
 | `http_request` | SSRF 防护 + DNS rebinding 拦截 |
 | `database_query` | sqlparse 语义级 SQL 校验 + 只读限制 |
 | `calculator` | 表达式安全解析 |
@@ -241,7 +244,7 @@ python app.py
 │  │ Prompt   │  │   RAG    │  │     Agent        │  │
 │  │ 安全层   │  │ 安全层   │  │    安全层         │  │
 │  │          │  │          │  │                  │  │
-│  │ 8种检测器│  │ 文档扫描 │  │ MCP 工具沙箱     │  │
+│  │ 7种检测器│  │ 文档扫描 │  │ MCP 工具沙箱     │  │
 │  │ 规则引擎 │  │ 信任评分 │  │ 人工审批(HITL)   │  │
 │  │ LLM裁判  │  │ 来源屏蔽 │  │ 工具策略引擎     │  │
 │  │ 输出护栏 │  │ ChromaDB │  │ LangGraph 编排   │  │
@@ -309,7 +312,6 @@ python app.py
 | 端点 | 说明 |
 |------|------|
 | `POST /rag/ingest` | 文本入库（安全扫描后向量化） |
-| `POST /rag/seed` | 一键导入预置安全知识库种子 |
 | `POST /rag/upload/batch` | 批量上传文件（PDF/TXT/MD，单文件 50MB，单次 20 个） |
 | `GET /rag/query` | 安全检索（支持 top_k/source/min_trust 过滤） |
 | `POST /rag/block-source` | 屏蔽来源 |
@@ -324,8 +326,8 @@ python app.py
 | `POST /agent/run` | 运行 Agent（速率限制 + 租户隔离 + 自动创建会话） |
 | Agent 会话管理 | 创建 / 列表 / 重命名 / 删除 |
 | 人工审批 | 待审批列表 / 批准 / 拒绝 |
-| 工具检查 | 预检工具调用安全性 |
-| 工具策略 | 查询工具访问策略 |
+| 工具检查 | 预检工具调用安全性（`/agent/check-tool`） |
+| 工具策略 | 查询工具访问策略（`/agent/tools` 返回各工具策略；无独立 `/agent/tool-policy` 端点） |
 
 #### MCP 工具
 
@@ -334,6 +336,7 @@ python app.py
 | `GET /mcp/info` · `/tools` · `/tools/{name}` | MCP Server 信息 / 工具列表 / 详情 |
 | `POST /mcp/execute` | 安全执行工具（管理员，支持 dry_run） |
 | `POST /mcp/scan` | 仅扫描工具调用（不执行） |
+| `POST /mcp/server/start` · `/stop` · `GET /mcp/server/status` | 启动 / 停止 / 查询 MCP Server 子进程（streamable-http 传输，默认 `http://127.0.0.1:9100/mcp`） |
 
 #### 仪表盘与趋势
 
@@ -401,7 +404,7 @@ python app.py
 
 红队测试由 `evaluation/promptfoo_runner.py` 调用 promptfoo CLI 完成，环境管理完全自动化：
 
-- **自动检测与安装**：`evaluation/env_manager.py` 在首次调用时检测 Node.js 与 promptfoo，缺失或不兼容时自动下载安装到用户目录（`~/.aegis/node/`）与项目本地（`.venv-node/`），不污染系统 PATH，删除项目即可清理。
+- **自动检测与安装**：`evaluation/promptfoo_env_manager.py` 在首次调用时检测 Node.js 与 promptfoo，缺失或不兼容时自动下载安装到用户目录（`~/.aegis/node/`）与项目本地（`.venv-node/`），不污染系统 PATH，删除项目即可清理。
 - **版本兼容校验**：自动筛选符合 promptfoo 要求（`^20.20.0 || >=22.22.0`）的 Node 版本，避免版本不匹配导致运行失败。
 - **进程内缓存**：检测结果单例缓存，避免每次调用都 fork 子进程检测，重启或换环境后自动重新检测。
 - **容器化适配**：Docker 镜像预装 Node.js + promptfoo 后通过 `AEGIS_PROMPTFOO_READY=1` 跳过运行时检测，容器启动即可运行红队测试。
@@ -412,7 +415,9 @@ python app.py
 
 ## 知识库种子
 
-预置 AI 安全领域知识库（13 篇文档、30 个向量分块）：
+应用启动时自动导入预置 AI 安全领域知识库（12 篇文档），无需手动操作。通过来源标识幂等检查，重启不会重复导入。
+
+如需手动重建知识库（清空后重新导入），可运行独立脚本：
 
 ```bash
 python scripts/seed_knowledge_base.py
@@ -440,55 +445,68 @@ aegis-guard/
 │   ├── pipeline.py           #   扫描流水线
 │   ├── rule_engine.py        #   规则引擎（Aho-Corasick）
 │   ├── rule_repository.py    #   YAML 规则加载器（支持热加载）
+│   ├── rule_risk_scorer.py   #   规则风险评分
+│   ├── rule.py               #   规则数据模型
 │   ├── llm_judge.py          #   LLM 二次裁判
-│   ├── risk_merger.py        #   风险合并器
-│   ├── risk_engine.py        #   风险评估
+│   ├── risk_engine.py        #   风险评估（合并规则风险与 LLM 评审）
 │   ├── policy_engine.py      #   策略引擎（ALLOW/REVIEW/BLOCK）
+│   ├── thresholds.py         #   阈值常量（block/review/weight）
 │   ├── output_guardrail.py   #   输出护栏（敏感信息/PII/有害内容）
+│   ├── pii.py                #   PII 脱敏共享模块（rag/输出链路统一）
+│   ├── prompt_scanner.py     #   多检测器聚合扫描
 │   ├── homoglyph.py          #   同形字符处理
 │   ├── normalizer.py         #   文本规范化
-│   ├── encoding_detector.py  #   编码检测（Unicode/Base64/Hex）
-│   ├── adversarial_suffix_detector.py  #   对抗性后缀检测（GCG/AutoDAN）
 │   ├── sanitizer.py          #   输入净化
-│   ├── scanner.py            #   多检测器聚合扫描
-│   ├── auth.py               #   API Key 认证
+│   ├── context.py            #   上下文构造（规则 + LLM 评审输入）
+│   ├── models.py             #   安全数据模型（DetectionResult/JudgeResult/...）
+│   ├── api_key.py            #   API Key 认证
 │   ├── user_auth.py          #   用户认证（JWT + bcrypt + token_version）
 │   ├── password_policy.py    #   密码策略（复杂度/历史/锁定/过期）
-│   ├── rate_limiter.py       #   令牌桶限流
-│   ├── exporter.py           #   数据导出（CSV 注入防护）
-│   ├── trends.py             #   安全趋势分析
-│   ├── webhook.py            #   Webhook 通知（热加载）
-│   ├── detectors/            #   6 种检测器
-│   │   ├── injection.py
-│   │   ├── indirect_injection.py
-│   │   ├── jailbreak.py
-│   │   ├── prompt_leak.py
-│   │   ├── memory_poisoning.py
-│   │   └── tool_injection.py
+│   ├── detectors/            #   7 种检测器
+│   │   ├── base.py           #     检测器基类
+│   │   ├── injection.py      #     Prompt 注入
+│   │   ├── indirect_injection.py  # 间接注入
+│   │   ├── jailbreak.py      #     越狱攻击
+│   │   ├── prompt_leak.py    #     敏感信息泄漏
+│   │   ├── memory_poisoning.py    # 记忆污染
+│   │   ├── tool_injection.py #     工具注入
+│   │   ├── adversarial_suffix.py # 对抗性后缀（GCG/AutoDAN）
+│   │   └── encoding_bypass.py #    编码绕过（Unicode/Base64/Hex）
 │   ├── matchers/             #   匹配器（AC 自动机 / 正则）
+│   ├── ops/                  #   运维组件
+│   │   ├── rate_limiter.py   #     令牌桶限流
+│   │   ├── exporter.py       #     数据导出（CSV 注入防护）
+│   │   ├── trends.py         #     安全趋势分析
+│   │   └── webhook.py        #     Webhook 通知（热加载）
 │   └── rules/                #   YAML 规则文件
 │
 ├── rag/                      # RAG 安全层
 │   ├── vectorstore.py        #   ChromaDB 向量存储（bge-m3 1024 维）
 │   ├── retriever.py          #   安全检索器（信任分过滤 + 来源屏蔽）
-│   ├── scanner.py            #   文档安全扫描（三层融合检测）
+│   ├── document_scanner.py   #   文档安全扫描（三层融合检测）
 │   ├── poison_judge.py       #   投毒检测（LLM 复核 + 技术上下文识别）
 │   ├── redactor.py           #   敏感信息脱敏（PII/密钥/凭证）
 │   └── rules.yaml            #   RAG 专属规则
 │
 ├── agent/                    # Agent 安全层
 │   ├── graph.py              #   LangGraph 状态机
-│   ├── mcp_tool.py           #   MCP 工具（9 个内置工具沙箱执行）
+│   ├── mcp_tool.py           #   MCP 工具（9 个内置工具沙箱集中实现于此文件 + 工具注册）
+│   ├── tools/                #   工具扩展占位目录（当前为空，9 个工具均实现于 mcp_tool.py）
+│   ├── mcp_server.py         #   MCP Server（streamable-http 传输，对外暴露 9 个安全工具）
 │   ├── human_approval.py     #   人工审批管理器
 │   ├── tool_policy.py        #   工具策略引擎
 │   ├── state.py              #   AgentState 状态定义
 │   └── nodes/                #   LangGraph 节点
-│       ├── input_node.py     #   输入处理（安全扫描 + 路由）
-│       ├── memory_node.py    #   记忆管理（对话历史 + 检查点）
-│       └── response_node.py  #   响应生成（输出护栏）
+│       ├── input_node.py     #     输入处理（安全扫描 + 路由）
+│       ├── memory_node.py    #     记忆管理（对话历史 + 检查点）
+│       ├── response_node.py  #     响应生成（输出护栏）
+│       ├── agent_llm_node.py #     LLM 决策（工具选择 / 作答）
+│       ├── mcp_tool_node.py  #     MCP 工具执行节点
+│       └── human_approval_node.py  # 人工审批节点
 │
-├── routers/                  # API 路由（16 个模块）
-│   ├── basic.py              #   健康检查 / 根路径
+├── routers/                  # API 路由（17 个模块）
+│   ├── basic.py              #   根路径重定向
+│   ├── health.py             #   健康检查（/healthz /health）
 │   ├── scan.py               #   安全扫描
 │   ├── audit.py              #   审计日志
 │   ├── auth.py               #   用户认证与 API Key
@@ -510,18 +528,19 @@ aegis-guard/
 ├── audit/                    # 审计日志
 │   └── logger.py             #   AuditLogger（时区感知 + 安全 JSON 解析）
 ├── evaluation/               # 安全评测
-│   ├── env_manager.py        #   promptfoo 环境自动管理
+│   ├── promptfoo_env_manager.py  # promptfoo 环境自动管理
 │   ├── promptfoo_runner.py   #   红队测试运行器
-│   ├── runner.py             #   DeepEval 评测运行器
+│   ├── deepeval_runner.py    #   DeepEval 评测运行器
+│   ├── metrics.py            #   自定义评测指标
 │   ├── promptfoo.yaml        #   红队测试配置模板
 │   └── samples/              #   评测样本（attacks.yaml）
 ├── core/                     # 全局单例、Schema、异常处理、配置中心
 │   ├── llm_provider.py       #   LLM 供应商管理
 │   ├── config_store.py       #   配置中心存储（DB 优先于环境变量）
 │   ├── ws_manager.py         #   WebSocket 连接管理
-│   ├── schemas.py            #   Pydantic 响应 Schema
-│   ├── exceptions.py         #   全局异常处理器
-│   ├── instances.py          #   全局单例
+│   ├── schemas.py            #   Pydantic 请求 Schema
+│   ├── error_handlers.py     #   全局异常处理器
+│   ├── instances.py          #   全局单例（含线程安全锁）
 │   ├── csp_nonce.py          #   CSP nonce 生成
 │   └── utils.py              #   辅助函数
 ├── frontend/                 # 前端 SPA
@@ -555,6 +574,8 @@ aegis-guard/
 | 安全评测 | DeepEval（自定义指标 + TP/FP/TN/FN 分类评估） |
 | 红队测试 | Node.js + promptfoo（自动安装，不污染系统） |
 
+> 注：`sentence-transformers`（bge-m3 嵌入模型）**不列入 `requirements.txt` 主依赖**，而由 `Dockerfile` 通过 `uv pip install --no-deps sentence-transformers` 单独安装——避免 uv 解析时回填 torch 的 CUDA 传递依赖（约 2GB+）。本地 `pip install -r requirements.txt` 不含该包，需单独安装；详见 `requirements.txt` 顶部注释。
+
 ---
 
 ## Docker 部署详解
@@ -566,7 +587,7 @@ aegis-guard/
 - **健康检查**：每 15 秒探测 `/healthz`，`start_period=40s` 为首次启动留足余量
 - **持久化卷**：数据库、日志、上传文件、HuggingFace 模型缓存挂载到宿主机
 - **日志限制**：json-file 驱动，单文件 10MB，最多 3 个
-- **模型按需下载**：bge-m3 不预置镜像，运行时从 hf-mirror 下载到挂载卷，镜像体积减小 2.3GB
+- **模型按需下载**：bge-m3 不预置镜像，运行时按需从 HuggingFace 下载到挂载卷（默认源 `huggingface.co`，可设 `HF_ENDPOINT` 走 hf-mirror 镜像），镜像体积减小 2.3GB
 
 ### 国内镜像加速
 
@@ -576,7 +597,7 @@ Dockerfile 全程使用国内镜像源，确保首次构建不卡顿：
 |------|--------|
 | Debian apt | `mirrors.tuna.tsinghua.edu.cn` |
 | Python pip | `pypi.tuna.tsinghua.edu.cn/simple` (via `pip.conf` + uv) |
-| HuggingFace 模型 | `hf-mirror.com`（运行时按需下载，不预置镜像） |
+| HuggingFace 模型 | `huggingface.co`（默认；国内可设 `HF_ENDPOINT=https://hf-mirror.com` 走镜像，运行时按需下载，不预置镜像） |
 | Node.js 二进制 | `registry.npmmirror.com/-/binary/node` |
 | npm 包 | `registry.npmmirror.com` |
 
@@ -607,7 +628,7 @@ volumes:
 > sudo chown -R 1000:1000 data logs .uploads hf_cache
 > ```
 
-> **模型下载说明**：bge-m3 嵌入模型（2.3GB）不预置在镜像中，首次 RAG 检索时从 `hf-mirror.com` 下载到 `./hf_cache` 卷。下载期间 RAG 检索会阻塞等待（约 3-5 分钟，取决于带宽），其他功能不受影响。下载完成后持久化到宿主机卷，后续重启秒级加载。
+> **模型下载说明**：bge-m3 嵌入模型（2.3GB）不预置在镜像中，首次 RAG 检索时按需从 HuggingFace 下载到 `./hf_cache` 卷（默认源 `huggingface.co`，可设 `HF_ENDPOINT` 走 `hf-mirror.com` 镜像）。下载期间 RAG 检索会阻塞等待（约 3-5 分钟，取决于带宽），其他功能不受影响。下载完成后持久化到宿主机卷，后续重启秒级加载。
 
 ### 必填环境变量
 

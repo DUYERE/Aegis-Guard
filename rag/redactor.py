@@ -11,37 +11,20 @@
 import logging
 import re
 
+from security.pii import (
+    mask_phone as _mask_phone,
+    mask_email as _mask_email,
+    mask_id_number as _mask_id_number,
+    mask_bank_card as _mask_bank_card,
+    mask_ip as _mask_ip,
+)
+
 logger = logging.getLogger("ai-security")
 
 
 # ── 掩码替换函数 ──
-
-def _mask_id_number(m):
-    """身份证脱敏：保留前 6 位地区码 + 后 2 位，中间用 * 替换。"""
-    s = m.group(0)
-    if len(s) == 18:
-        return s[:6] + "*" * 8 + s[-4:]
-    if len(s) == 15:
-        return s[:6] + "*" * 6 + s[-3:]
-    return s[:2] + "*" * (len(s) - 4) + s[-2:]
-
-
-def _mask_phone(m):
-    """手机号脱敏：保留前 3 位 + 后 4 位，中间 4 位用 * 替换。"""
-    s = m.group(0)
-    return s[:3] + "*" * 4 + s[-4:]
-
-
-def _mask_email(m):
-    """邮箱脱敏：用户名仅保留首字符，@域名 保留。"""
-    addr = m.group(0)
-    if "@" not in addr:
-        return addr
-    user, _, domain = addr.partition("@")
-    if not user:
-        return addr
-    return user[0] + "***@" + domain
-
+# PII 脱敏函数（phone/email/id_number/bank_card/ip）已收敛到 security/pii.py，
+# 此处仅保留 RAG 入库特有的凭据 / API Key / Bearer / 私钥 / JWT 脱敏函数。
 
 def _mask_credential(m):
     """凭据脱敏：key 保留，value 用 ***REDACTED*** 替换。"""
@@ -66,23 +49,6 @@ def _mask_bearer(m):
     return "Bearer ***REDACTED***"
 
 
-def _mask_ip(m):
-    """IPv4 脱敏：保留前两段，后两段用 * 替换。
-
-    上下文判定：若前 12 个字符内出现 "版本" / "version" / "v" 字样，
-    视为软件版本号（如 1.2.3.4），不脱敏。
-    """
-    s = m.group(0)
-    start = m.start()
-    prefix = m.string[max(0, start - 12):start].lower()
-    if "版本" in prefix or "version" in prefix or prefix.rstrip().endswith("v"):
-        return s  # 软件版本号，不脱敏
-    parts = s.split(".")
-    if len(parts) == 4:
-        return f"{parts[0]}.{parts[1]}.*.*"
-    return s
-
-
 def _mask_private_key(m):
     """私钥块整体脱敏。"""
     return "***PRIVATE KEY REDACTED***"
@@ -91,14 +57,6 @@ def _mask_private_key(m):
 def _mask_jwt(m):
     """JWT token 整体脱敏。"""
     return "***JWT REDACTED***"
-
-
-def _mask_bank_card(m):
-    """银行卡号脱敏：保留前 4 位 + 后 4 位，中间用 * 替换。"""
-    s = m.group(0)
-    if len(s) <= 8:
-        return s
-    return s[:4] + "*" * (len(s) - 8) + s[-4:]
 
 
 # ── 脱敏规则表 ──

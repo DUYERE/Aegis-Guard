@@ -1,9 +1,9 @@
-from security.detector import BaseDetector
+from security.detectors.base import BaseDetector
 from security.rule_engine import RuleEngine
-from security.rule_repository import RuleLoader
+from security.rule_repository import RuleRepository
 
 
-RULES = RuleLoader.load("prompt_leak")
+RULES = RuleRepository.load("prompt_leak")
 
 class PromptLeakDetector(BaseDetector):
 

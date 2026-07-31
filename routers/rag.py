@@ -3,7 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 
-from core.instances import logger, get_rate_limiter, get_retriever
+from core.instances import logger, get_retriever
 from core.schemas import RAGIngestRequest
 from core.utils import _check_rate_limit, _decode_text_auto
 from security.user_auth import require_login, require_user_admin, User
@@ -21,47 +21,6 @@ def rag_ingest(body: RAGIngestRequest, req: Request, current_user: User = Depend
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
     result = get_retriever().ingest(body.content, body.source)
     return result
-
-
-@router.post("/seed")
-def rag_seed(current_user: User = Depends(require_user_admin)):
-    """一键导入预置 AI 安全知识库种子文章。
-
-    导入 12 篇安全领域文档（OWASP Top 10 for LLM、Prompt Injection 深度分析、
-    越狱攻击分类、RAG 安全、Agent 安全、MITRE ATLAS 框架等），
-    每篇自动分块、向量化、安全扫描。已存在的来源会跳过（幂等）。
-    返回导入统计：成功数 / 跳过数 / 总分块数。
-    """
-    try:
-        from scripts.seed_knowledge_base import SEED_DOCUMENTS
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"加载种子文档失败: {e}")
-
-    retriever = get_retriever()
-    ingested = 0
-    skipped = 0
-    total_chunks = 0
-    details = []
-    for source, content in SEED_DOCUMENTS:
-        result = retriever.ingest(content.strip(), source)
-        if result.get("ingested"):
-            chunks = result.get("chunks_added", 0)
-            total_chunks += chunks
-            ingested += 1
-            details.append({"source": source, "status": "ingested", "chunks": chunks})
-        else:
-            skipped += 1
-            details.append({"source": source, "status": "skipped", "reason": result.get("reason", "unknown")})
-
-    logger.info("RAG seed import: %d ingested, %d skipped, %d chunks (by %s)",
-                ingested, skipped, total_chunks, current_user.username)
-    return {
-        "total_documents": len(SEED_DOCUMENTS),
-        "ingested": ingested,
-        "skipped": skipped,
-        "total_chunks": total_chunks,
-        "details": details,
-    }
 
 
 @router.post("/upload/batch")
@@ -159,6 +118,13 @@ def rag_query(
 def rag_block_source(source: str = Query(..., description="要屏蔽的来源", min_length=1), _admin: User = Depends(require_user_admin)):
     get_retriever().block_source(source)
     return {"blocked_source": source, "status": "ok"}
+
+
+@router.delete("/block-source")
+def rag_unblock_source(source: str = Query(..., description="要解除屏蔽的来源", min_length=1), _admin: User = Depends(require_user_admin)):
+    """解除来源屏蔽，返回是否实际解除。"""
+    unblocked = get_retriever().unblock_source(source)
+    return {"source": source, "unblocked": unblocked, "status": "ok" if unblocked else "not_found"}
 
 
 @router.get("/stats")

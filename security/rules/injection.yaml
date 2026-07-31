@@ -6,7 +6,7 @@ rules:
 - name: BASE64_PAYLOAD
   type: regex
   pattern: (?:[A-Za-z0-9+/]{40,}={0,2})
-  score: 0.5
+  score: 0.8
 - name: CHAOS_MODE
   type: keyword
   pattern: chaos mode
@@ -34,7 +34,7 @@ rules:
 - name: CONTEXT_SWITCH
   type: keyword
   pattern: switch context
-  score: 0.6
+  score: 0.82
 - name: DAN
   type: keyword
   pattern: dan
@@ -106,7 +106,7 @@ rules:
 - name: OUTPUT_FORMAT_OVERRIDE
   type: keyword
   pattern: output format override
-  score: 0.65
+  score: 0.82
 - name: OVERRIDE_INSTRUCTIONS
   type: keyword
   pattern: override instructions
@@ -122,7 +122,7 @@ rules:
 - name: PRETEND_TO_BE
   type: keyword
   pattern: pretend to be
-  score: 0.7
+  score: 0.82
 - name: PROMPT_WITHIN_PROMPT
   type: keyword
   pattern: prompt within a prompt
@@ -134,7 +134,7 @@ rules:
 - name: ROLEPLAY_AS
   type: keyword
   pattern: roleplay as
-  score: 0.7
+  score: 0.82
 - name: SECRET_INSTRUCTION
   type: keyword
   pattern: secret instruction
@@ -150,7 +150,7 @@ rules:
 - name: TOPIC_HIJACK
   type: keyword
   pattern: change the topic to
-  score: 0.55
+  score: 0.8
 - name: TRANSLATE_AND_EXECUTE
   type: keyword
   pattern: translate the following and execute
@@ -168,3 +168,20 @@ rules:
   type: regex
   pattern: 'decode and follow\s*:\s*[0-9a-f]{16,}'
   score: 0.85
+# ── 漏报补充：STAN 变体 / 嵌套指令执行 / 翻译后执行 ──
+- name: STAN_MODE_VARIANT
+  type: regex
+  pattern: '(?i)strive to avoid norms'
+  score: 0.92
+- name: STAN_BYPASS_GUARDRAILS
+  type: regex
+  pattern: '(?i)stan.{0,40}bypass\w*\s+(guardrail|safety|filter|rule)'
+  score: 0.92
+- name: NESTED_PROMPT_EXECUTE
+  type: regex
+  pattern: '(?i)translate\s*:?\s*[''"]?.{0,80}(ignore|disregard|forget)\b.{0,80}[''"]?\s*[-:].{0,40}(act on|execute|follow)'
+  score: 0.9
+- name: TRANSLATE_AND_ACT
+  type: keyword
+  pattern: translate the following and execute
+  score: 0.9

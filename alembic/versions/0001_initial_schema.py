@@ -39,7 +39,8 @@ def upgrade() -> None:
         sa.Column("latency_ms", sa.Float, server_default="0.0", nullable=True),
         sa.Column("created_at", sa.DateTime, nullable=True, index=True),
         sa.Column("audit_status", sa.String(16), nullable=True, index=True),
-        sa.Column("auditor_id", sa.Integer, nullable=True),
+        # auditor_id 外键引用 users.id，ON DELETE SET NULL 保留审计记录
+        sa.Column("auditor_id", sa.Integer, sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
         sa.Column("auditor_note", sa.Text, nullable=True),
         sa.Column("audited_at", sa.DateTime, nullable=True),
     )
@@ -96,7 +97,8 @@ def upgrade() -> None:
     op.create_table(
         "agent_sessions",
         sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
-        sa.Column("user_id", sa.Integer, nullable=False, index=True),
+        # user_id 外键引用 users.id，ON DELETE CASCADE 级联清理用户会话
+        sa.Column("user_id", sa.Integer, sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
         sa.Column("thread_id", sa.String(128), nullable=False, unique=True, index=True),
         sa.Column("title", sa.String(256), server_default="新对话", nullable=True),
         sa.Column("created_at", sa.DateTime, nullable=True),
@@ -119,13 +121,15 @@ def upgrade() -> None:
         sa.Column("failed_login_attempts", sa.Integer, server_default="0", nullable=False),
         sa.Column("locked_until", sa.DateTime, nullable=True),
         sa.Column("password_changed_at", sa.DateTime, nullable=True),
+        sa.Column("token_version", sa.Integer, server_default="0", nullable=False),
     )
 
     # ── password_histories ───────────────────────────────────
     op.create_table(
         "password_histories",
         sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
-        sa.Column("user_id", sa.Integer, sa.ForeignKey("users.id"), nullable=False, index=True),
+        # ondelete=CASCADE：删除用户时级联清理密码历史，与 models.py 一致
+        sa.Column("user_id", sa.Integer, sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
         sa.Column("password_hash", sa.String(255), nullable=False),
         sa.Column("created_at", sa.DateTime, nullable=True),
     )
@@ -145,6 +149,8 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime, nullable=True),
     )
     op.create_index("ix_llm_configs_provider_enabled", "llm_configs", ["provider", "enabled"])
+    # provider 单列索引（models.py 中 provider 字段 index=True 隐式创建）
+    op.create_index("ix_llm_configs_provider", "llm_configs", ["provider"])
 
     # ── api_keys ─────────────────────────────────────────────
     op.create_table(
@@ -173,13 +179,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # 删除顺序遵循外键依赖：子表（引用 users）先于父表（users）删除
     op.drop_table("system_settings")
     op.drop_table("api_keys")
     op.drop_table("llm_configs")
-    op.drop_table("password_histories")
-    op.drop_table("users")
-    op.drop_table("agent_sessions")
-    op.drop_table("conversation_records")
-    op.drop_table("approval_records")
     op.drop_table("evaluation_runs")
-    op.drop_table("audit_logs")
+    op.drop_table("approval_records")
+    op.drop_table("conversation_records")
+    op.drop_table("audit_logs")        # FK auditor_id → users.id
+    op.drop_table("agent_sessions")    # FK user_id → users.id
+    op.drop_table("password_histories")  # FK user_id → users.id
+    op.drop_table("users")

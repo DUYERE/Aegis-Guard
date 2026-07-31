@@ -1,92 +1,28 @@
-"""辅助函数集合（原 app.py 中散落的工具函数）。"""
+"""辅助函数集合（原 app.py 中散落的工具函数）。
+
+注：_is_browser_request / _friendly_html_page 已迁至 core/error_handlers.py
+（仅异常处理器使用）。
+"""
 from __future__ import annotations
 
 import asyncio
-import html
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import HTTPException, Request
 
 from audit.logger import AuditLogger
-from core.instances import logger, get_rate_limiter, get_pipeline
+from core.instances import get_rate_limiter, get_pipeline
 from core.ws_manager import ws_manager
 from core.config_store import get_setting
 
-# 本地时区相对 UTC 的偏移小时数（默认 8 = 北京时间 UTC+8）
+# 本地时区相对 UTC 的偏移小时数（默认 8 = 北京时间）
 # 数据库统一存储 UTC naive datetime，用户输入的日期按此时区转换为 UTC 范围
 # 现可由「系统集成配置 → 系统」统一设置（UI 修改后重启生效）
 try:
     LOCAL_TZ_OFFSET_HOURS = int(get_setting("LOCAL_TZ_OFFSET_HOURS", env_var="LOCAL_TZ_OFFSET_HOURS") or "8")
 except (TypeError, ValueError):
     LOCAL_TZ_OFFSET_HOURS = 8
-
-
-def _is_browser_request(request: Request) -> bool:
-    """判断是否为浏览器直接访问（Accept 优先 text/html 且非 API 调用）。"""
-    accept = request.headers.get("accept", "")
-    first_type = accept.split(",")[0].strip().lower() if accept else ""
-    return first_type.startswith("text/html")
-
-
-def _friendly_html_page(status_code: int, title: str, message: str) -> str:
-    """生成与项目风格一致的友好 HTML 错误/提示页面。
-
-    对 title/message 做 HTML 转义，防止异常详情中的用户可控内容触发反射型 XSS。
-    """
-    safe_title = html.escape(title, quote=True)
-    safe_message = html.escape(message, quote=True)
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{safe_title} - Aegis Guard</title>
-<style>
-  * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-  body {{
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    background: radial-gradient(ellipse at top, #0f172a 0%, #0b1120 60%, #050810 100%);
-    color: #e2e8f0; min-height: 100vh;
-    display: flex; align-items: center; justify-content: center;
-    overflow: hidden;
-  }}
-  .card {{
-    background: rgba(17, 24, 39, .65);
-    backdrop-filter: blur(20px) saturate(140%);
-    border: 1px solid rgba(99, 102, 241, .25);
-    border-radius: 18px;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, .5);
-    padding: 40px 48px; max-width: 440px; text-align: center;
-  }}
-  .icon {{ font-size: 56px; margin-bottom: 16px; }}
-  h1 {{
-    font-size: 22px; margin-bottom: 12px;
-    background: linear-gradient(90deg, #6366f1, #a855f7);
-    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-  }}
-  .msg {{ color: #94a3b8; font-size: 14px; line-height: 1.6; margin-bottom: 24px; }}
-  .code {{ color: #64748b; font-size: 12px; margin-bottom: 20px; }}
-  .btn {{
-    display: inline-block; padding: 10px 24px;
-    background: linear-gradient(135deg, #6366f1, #a855f7);
-    color: #fff; text-decoration: none; border-radius: 8px;
-    font-size: 14px; font-weight: 600; transition: transform .15s;
-  }}
-  .btn:hover {{ transform: translateY(-1px); }}
-</style>
-</head>
-<body>
-  <div class="card">
-    <div class="icon">{'🛡' if status_code < 400 else '⚠️'}</div>
-    <h1>{safe_title}</h1>
-    <div class="msg">{safe_message}</div>
-    <div class="code">HTTP {status_code}</div>
-    <a href="/app" class="btn">前往登录</a>
-  </div>
-</body>
-</html>"""
 
 
 def _check_rate_limit(req: Request, user_id: str = "anonymous") -> bool:
@@ -204,9 +140,9 @@ def _user_to_dict(u) -> dict:
 
 def _find_rule_in_files(rule_name: str) -> tuple[str, dict] | None:
     """在所有规则文件中按 name 查找规则。返回 (file_name, rule_dict) 或 None。"""
-    from security.rule_repository import RuleLoader, DETECTOR_TO_FILE
+    from security.rule_repository import RuleRepository, DETECTOR_TO_FILE
     for file_name in DETECTOR_TO_FILE.values():
-        for rule in RuleLoader.load_raw(file_name):
+        for rule in RuleRepository.load_raw(file_name):
             if rule.get("name") == rule_name:
                 return file_name, rule
     return None
@@ -226,7 +162,7 @@ def _apply_rule_change_and_reload() -> None:
     for mod_name in modules_to_reload:
         if mod_name in sys.modules:
             importlib.reload(sys.modules[mod_name])
-    if "security.scanner" in sys.modules:
-        importlib.reload(sys.modules["security.scanner"])
-    from security.scanner import PromptScanner
+    if "security.prompt_scanner" in sys.modules:
+        importlib.reload(sys.modules["security.prompt_scanner"])
+    from security.prompt_scanner import PromptScanner
     get_pipeline().scanner = PromptScanner()

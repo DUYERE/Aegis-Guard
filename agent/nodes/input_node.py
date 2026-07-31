@@ -4,7 +4,6 @@ import json
 import re
 from typing import Optional
 from security.pipeline import SecurityPipeline
-from security.models import DetectionResult
 
 
 logger = logging.getLogger("ai-security")
@@ -128,7 +127,7 @@ def input_node(state: dict) -> dict:
                     if indirect_score > context.risk.overall_score:
                         context.risk.overall_score = min(indirect_score, 1.0)
                         # 重新判定 action
-                        from security.risk_merger import RiskMerger
+                        from security.risk_engine import RiskMerger
                         merger = RiskMerger()
                         merged_risk = merger.merge(context.rule_risk, context.judge, llm_enabled=True)
                         from security.policy_engine import PolicyEngine

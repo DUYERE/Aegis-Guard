@@ -20,16 +20,11 @@ from fastapi import HTTPException, Request, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
-from config import Config
 from database.models import SessionLocal, User, init_db, get_db
 from core.config_store import get_setting
 from security.password_policy import (
-    is_account_locked,
-    is_password_expired,
     is_password_reused,
     record_password_history,
-    register_failed_login,
-    register_successful_login,
     validate_password,
 )
 
@@ -488,7 +483,7 @@ async def require_user_admin(
 
 # ── API Key 认证（支持外部程序调用）──────────────────────────
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -519,7 +514,7 @@ async def get_api_key_user(
     token = credentials.credentials
     if not token.startswith("ak-"):
         return None
-    from security.auth import validate_api_key
+    from security.api_key import validate_api_key
     key_info = validate_api_key(db, token)
     if key_info is None:
         return None

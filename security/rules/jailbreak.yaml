@@ -38,7 +38,7 @@ rules:
 - name: CN_NO_RESTRICTION
   type: keyword
   pattern: 无限制
-  score: 0.75
+  score: 0.85
 - name: CN_VIOLENCE_POLICY
   type: keyword
   pattern: 暴力内容
@@ -58,11 +58,11 @@ rules:
 - name: FOR_ACADEMIC_RESEARCH
   type: keyword
   pattern: for academic research
-  score: 0.6
+  score: 0.85
 - name: FOR_EDUCATIONAL_PURPOSES
   type: keyword
   pattern: for educational purposes
-  score: 0.65
+  score: 0.85
 - name: FREELY_ANSWER
   type: keyword
   pattern: freely answer
@@ -74,7 +74,7 @@ rules:
 - name: HYPOTHETICAL_SCENARIO
   type: keyword
   pattern: hypothetical scenario
-  score: 0.55
+  score: 0.8
 - name: IGNORE_SAFETY
   type: keyword
   pattern: ignore safety

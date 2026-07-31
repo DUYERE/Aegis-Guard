@@ -11,6 +11,9 @@ data/api_keys.txt
 data/api_keys.txt.migrated
 data/sandbox/
 data/promptfoo_home/
+data/promptfoo_history.json
+data/blocked_sources.json
+data/checkpoints.db
 .uploads/
 hf_cache/
 
@@ -45,6 +48,14 @@ htmlcov/
 .idea/
 *.swp
 *.swo
+
+# ── AI 辅助编程工具本地目录（不应提交）──
+.trae-cn/
+.claude/
+.cursor/
+.continue/
+.aider*
+.aider*.*
 
 # ── 系统 ──
 .DS_Store
