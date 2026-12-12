@@ -1552,7 +1552,8 @@ async function loadGatewayPage() {
       keyCount = (keys.keys || []).filter(function (k) {
         const scopes = String(k.scopes || 'gateway').split(',').map(s => s.trim());
         if (scopes.indexOf('gateway') < 0) return false;
-        return !k.expires_at || new Date(k.expires_at) > new Date();
+        const expiresAt = parseTimeValue(k.expires_at);
+        return !k.expires_at || (expiresAt && expiresAt > new Date());
       }).length;
     } catch (_) {}
   }
@@ -4405,11 +4406,22 @@ function escapeAttr(str) {
     .replace(/>/g, '&gt;');
 }
 
-// 统一时间格式化：返回 "2026-07-20 15:34:00" 样式；空值返回 fallback
+// 统一时间格式化：兼容 ISO 字符串、Unix 秒和毫秒时间戳
+function parseTimeValue(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const raw = typeof value === 'number' ? value : String(value).trim();
+  if (typeof raw === 'number' || /^-?\d+$/.test(raw)) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n === 0) return null;
+    return new Date(Math.abs(n) < 1e12 ? n * 1000 : n);
+  }
+  return new Date(raw);
+}
+
 function formatTime(iso, fallback = '-') {
   if (!iso) return fallback;
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return fallback;
+  const d = parseTimeValue(iso);
+  if (!d || isNaN(d.getTime())) return fallback;
   // 使用 zh-CN + 24 小时制，输出形如 "2026/7/20 15:34:00"，再用 replace 转为 "2026-07-20 15:34:00"
   const parts = d.toLocaleString('zh-CN', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   // zh-CN 输出形如 "2026/07/20 15:34:00"，统一替换为 "-"
