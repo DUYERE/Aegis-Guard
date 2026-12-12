@@ -1055,7 +1055,7 @@ async function loadLabPage() {
       const risk = Math.round((log.final_risk || 0) * 100);
       const action = String(log.action || 'ALLOW').toUpperCase();
       const cls = action === 'BLOCK' ? 'badge-block' : action === 'REVIEW' ? 'badge-review' : 'badge-allow';
-      const dt = log.created_at ? new Date(log.created_at) : null;
+      const dt = parseTimeValue(log.created_at);
       const dateStr = dt && !isNaN(dt) ? dt.toLocaleDateString('zh-CN') : '-';
       const timeOnly = dt && !isNaN(dt) ? dt.toLocaleTimeString('zh-CN', { hour12: false }) : '';
       return `<tr><td class="text-muted text-xs"><div>${dateStr}</div><div style="font-size:10px;">${timeOnly}</div></td><td class="truncate" style="max-width:360px;">${formatPromptDisplay(log.prompt)}</td><td>${risk}%</td><td><span class="badge ${cls}">${escapeHtml(action)}</span></td></tr>`;
@@ -2084,7 +2084,7 @@ async function loadRecentScans() {
     const items = data.items || [];
     document.getElementById('scan-recent').innerHTML = items.length ? items.map(log => {
       const cls = log.action === 'BLOCK' ? 'badge-block' : log.action === 'REVIEW' ? 'badge-review' : 'badge-allow';
-      return `<tr><td style="font-size:11px;color:var(--text-muted);">${new Date(log.created_at).toLocaleString('zh-CN')}</td><td class="truncate" style="max-width:200px;">${formatPromptDisplay(log.prompt)}</td><td>${(log.final_risk*100).toFixed(0)}%</td><td><span class="badge ${cls}">${log.action}</span></td></tr>`;
+      return `<tr><td style="font-size:11px;color:var(--text-muted);">${formatTime(log.created_at)}</td><td class="truncate" style="max-width:200px;">${formatPromptDisplay(log.prompt)}</td><td>${(log.final_risk*100).toFixed(0)}%</td><td><span class="badge ${cls}">${log.action}</span></td></tr>`;
     }).join('') : '<tr><td colspan="4" class="text-center text-muted">暂无扫描记录</td></tr>';
   } catch (e) {
     document.getElementById('scan-recent').innerHTML = '<tr><td colspan="4" class="text-center text-muted">加载失败</td></tr>';
@@ -2199,7 +2199,7 @@ function renderAuditTable(data) {
       const riskPct = ((log.final_risk || 0) * 100).toFixed(0);
       const rulePct = ((log.rule_risk || 0) * 100).toFixed(0);
       const llmPct = ((log.llm_risk || 0) * 100).toFixed(0);
-      const dt = log.created_at ? new Date(log.created_at) : null;
+      const dt = parseTimeValue(log.created_at);
       const dateStr = dt && !isNaN(dt) ? dt.toLocaleDateString('zh-CN') : '-';
       const timeOnly = dt && !isNaN(dt) ? dt.toLocaleTimeString('zh-CN', { hour12: false }) : '';
       // 操作列：详情按钮 + （待审核且为管理员）审核按钮
@@ -2230,7 +2230,7 @@ async function viewAuditDetail(id) {
     // 审核信息块：仅 action=REVIEW 时展示
     let auditBlock = '';
     if (log.action === 'REVIEW') {
-      const auditedAtStr = log.audited_at ? new Date(log.audited_at).toLocaleString('zh-CN') : '-';
+      const auditedAtStr = formatTime(log.audited_at, '-');
       const reviewBtns = (isAdmin && log.audit_status === 'pending')
         ? `<div class="mt-8"><button class="btn btn-primary btn-sm" onclick="closeModal();openAuditReviewModal(${log.id})">前往审核</button></div>`
         : '';
@@ -3030,7 +3030,7 @@ async function loadPromptfooHistory() {
     document.getElementById('promptfoo-history').innerHTML = runs.length
       ? runs.map(r => `<tr>
           <td>#${r.id}</td>
-          <td>${new Date(r.created_at).toLocaleString('zh-CN')}</td>
+          <td>${formatTime(r.created_at)}</td>
           <td>${r.total || 0}</td>
           <td style="color:var(--success);font-weight:600;">${((r.pass_rate || 0) * 100).toFixed(1)}%</td>
           <td>${r.success ? '<span class="badge badge-allow">成功</span>' : '<span class="badge badge-block">失败</span>'}</td>
@@ -3078,7 +3078,7 @@ function renderEvalHistoryPage() {
   const all = p.items || [];
   const start = p.page * p.pageSize;
   const items = all.slice(start, start + p.pageSize);
-  document.getElementById('eval-history').innerHTML = items.length ? items.map(r => `<tr><td>#${r.id}</td><td>${new Date(r.created_at).toLocaleString('zh-CN')}</td><td>${r.total_samples}</td><td>${(r.precision*100).toFixed(1)}%</td><td>${(r.recall*100).toFixed(1)}%</td><td style="color:var(--success);font-weight:600;">${(r.f1_score*100).toFixed(1)}%</td><td><button class="btn btn-outline btn-xs" onclick="viewEvalDetail(${r.id})">查看</button> <button class="btn btn-outline btn-xs" onclick="exportEvalReport(${r.id})" title="导出 JSON 报告">导出</button></td></tr>`).join('')
+  document.getElementById('eval-history').innerHTML = items.length ? items.map(r => `<tr><td>#${r.id}</td><td>${formatTime(r.created_at)}</td><td>${r.total_samples}</td><td>${(r.precision*100).toFixed(1)}%</td><td>${(r.recall*100).toFixed(1)}%</td><td style="color:var(--success);font-weight:600;">${(r.f1_score*100).toFixed(1)}%</td><td><button class="btn btn-outline btn-xs" onclick="viewEvalDetail(${r.id})">查看</button> <button class="btn btn-outline btn-xs" onclick="exportEvalReport(${r.id})" title="导出 JSON 报告">导出</button></td></tr>`).join('')
     : '<tr><td colspan="7"><div class="empty"><div class="icon">📊</div><div class="title">暂无评测记录</div><div class="desc">点击"运行评测"开始评估安全检测效果</div></div></td></tr>';
   renderPagination('eval-pagination', 'eval');
 }
@@ -4079,7 +4079,7 @@ async function loadAgentApprovals() {
     listEl.innerHTML = items.map(item => {
       const riskPct = (item.risk_score * 100).toFixed(0);
       const riskCls = riskPct >= 80 ? 'badge-block' : riskPct >= 50 ? 'badge-review' : 'badge-allow';
-      const ts = item.created_at ? new Date(item.created_at).toLocaleString('zh-CN', { hour12: false }) : '-';
+      const ts = formatTime(item.created_at, '-');
       return `<div class="card mb-8" style="background:var(--bg-input);padding:10px;border-left:3px solid var(--warning);">
         <div class="flex-between mb-4" style="gap:8px;flex-wrap:wrap;">
           <div class="flex gap-8" style="align-items:center;">
@@ -4744,7 +4744,7 @@ function wsSourceBadge(source) {
 
 function wsTimeLabel(raw) {
   if (!raw) return new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  const dt = new Date(raw);
+  const dt = parseTimeValue(raw);
   return isNaN(dt.getTime()) ? String(raw) : dt.toLocaleTimeString('zh-CN', { hour12: false });
 }
 

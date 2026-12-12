@@ -3,6 +3,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from audit.logger import AuditLogger
 from core.schemas import LLMConfigCreateRequest, LLMConfigUpdateRequest, ActiveModelRequest
 from database.models import LLMConfig, get_db
 from security.user_auth import require_login, require_user_admin, User
@@ -28,8 +29,8 @@ def list_llm_configs(_user: User = Depends(require_login), db=Depends(get_db)):
                 "model_name": c.model_name,
                 "remark": c.remark or "",
                 "enabled": bool(c.enabled),
-                "created_at": c.created_at.isoformat() if c.created_at else None,
-                "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+                "created_at": AuditLogger.format_utc(c.created_at) if c.created_at else None,
+                "updated_at": AuditLogger.format_utc(c.updated_at) if c.updated_at else None,
             }
             for c in configs
         ],
