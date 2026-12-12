@@ -21,6 +21,21 @@ from database.models import ApiKey
 
 logger = logging.getLogger("ai-security")
 
+API_KEY_SCOPES = {"gateway", "scan"}
+
+
+def _normalize_scopes(scopes) -> str:
+    """把 scopes 规范为逗号分隔字符串；未知作用域直接拒绝。"""
+    if isinstance(scopes, (list, tuple, set)):
+        values = [str(s).strip().lower() for s in scopes]
+    else:
+        values = [s.strip().lower() for s in str(scopes or "").split(",")]
+    values = [s for s in values if s]
+    unknown = [s for s in values if s not in API_KEY_SCOPES]
+    if unknown:
+        raise ValueError(f"未知 API Key 作用域: {', '.join(unknown)}")
+    return ",".join(dict.fromkeys(values)) or "gateway,scan"
+
 
 def _to_timestamp(dt: Optional[datetime]) -> Optional[int]:
     """安全转换 datetime 为 Unix 时间戳。
@@ -35,7 +50,14 @@ def _to_timestamp(dt: Optional[datetime]) -> Optional[int]:
     return int(dt.timestamp())
 
 
-def generate_api_key(db: Session, role: str = "user", label: str = "") -> tuple:
+def generate_api_key(
+    db: Session,
+    role: str = "user",
+    label: str = "",
+    environment: str = "prod",
+    scopes: str = "gateway,scan",
+    expires_at: Optional[datetime] = None,
+) -> tuple:
     """生成新的 API Key 并写入数据库。
 
     label 唯一性：非空 label 不允许重复（空 label 允许多个，作为无标识 key）。
@@ -45,12 +67,24 @@ def generate_api_key(db: Session, role: str = "user", label: str = "") -> tuple:
         db: SQLAlchemy Session（由路由层通过 Depends(get_db) 注入）
         role: admin / user
         label: 用户可读标签
+        environment: prod / test / dev，用于区分接入环境
+        scopes: 逗号分隔的 gateway / scan
+        expires_at: 可选过期时间
 
     Returns:
         (raw_key, key_id) — raw_key 为明文 key（仅此一次返回），
         key_id 为 8 位短 ID（哈希前 8 位）用于列表定位与撤销。
     """
     label = (label or "").strip()
+    scopes = _normalize_scopes(scopes)
+    environment = (environment or "prod").strip().lower()
+    if environment not in {"prod", "test", "dev"}:
+        raise ValueError("environment 必须为 prod / test / dev")
+    if expires_at is not None:
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= datetime.now(timezone.utc):
+            raise ValueError("过期时间必须晚于当前时间")
     # label 唯一性校验：仅在未撤销的 key 中检查
     if label:
         existing = db.execute(
@@ -70,6 +104,9 @@ def generate_api_key(db: Session, role: str = "user", label: str = "") -> tuple:
         key_id=key_id,
         role=role,
         label=label,
+        environment=environment,
+        scopes=scopes,
+        expires_at=expires_at,
         created_at=datetime.now(timezone.utc),
         revoked=0,
     ))
@@ -129,6 +166,9 @@ def list_api_keys(db: Session) -> list[dict]:
             "key_id": row.key_id,
             "role": row.role,
             "label": row.label,
+            "environment": row.environment or "prod",
+            "scopes": row.scopes or "gateway,scan",
+            "expires_at": _to_timestamp(row.expires_at),
             "created_at": _to_timestamp(row.created_at) or 0,
             "last_used_at": _to_timestamp(row.last_used_at),
             "key_preview": "ak-••••••••" + row.key_id[:4],
@@ -153,6 +193,12 @@ def validate_api_key(db: Session, raw_key: str) -> Optional[dict]:
     ).scalar_one_or_none()
     if row is None:
         return None
+    if row.expires_at is not None:
+        expires = row.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if expires <= datetime.now(timezone.utc):
+            return None
     # 更新最近使用时间（best-effort，失败不影响验证）
     try:
         row.last_used_at = datetime.now(timezone.utc)
@@ -164,4 +210,7 @@ def validate_api_key(db: Session, raw_key: str) -> Optional[dict]:
         "role": row.role,
         "label": row.label,
         "key_id": row.key_id,
+        "environment": row.environment or "prod",
+        "scopes": [s for s in (row.scopes or "gateway,scan").split(",") if s],
+        "expires_at": _to_timestamp(row.expires_at),
     }

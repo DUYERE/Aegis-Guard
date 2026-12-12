@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from database.models import AuditLog
 
 
-from audit.logger import AuditLogger
+from audit.logger import AuditLogger, normalize_audit_source
 
 
 def _sanitize_csv_cell(value) -> str:
@@ -33,6 +33,8 @@ class DataExporter:
         start_date: datetime | None = None,
         end_date: datetime | None = None,
         limit: int = 10000,
+        source: str | None = None,
+        q: str | None = None,
     ) -> tuple[str, bytes]:
         """导出审计日志为 CSV 格式。返回 (filename, content)。"""
         query = db.query(AuditLog)
@@ -40,13 +42,20 @@ class DataExporter:
             query = query.filter(AuditLog.created_at >= start_date)
         if end_date:
             query = query.filter(AuditLog.created_at <= end_date)
+        if q and q.strip():
+            query = query.filter(AuditLog.prompt.contains(q.strip()))
+        if source:
+            if source == "unknown":
+                query = query.filter((AuditLog.source == "unknown") | (AuditLog.source.is_(None)))
+            else:
+                query = query.filter(AuditLog.source == source)
 
         logs = query.order_by(AuditLog.created_at.desc()).limit(limit).all()
 
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow([
-            "ID", "时间", "Prompt", "用户ID", "IP", "会话ID",
+            "ID", "时间", "来源", "Prompt", "用户ID", "IP", "会话ID",
             "规则风险", "LLM风险", "综合风险", "操作", "原因", "匹配规则", "延迟(ms)",
         ])
         for log in logs:
@@ -54,6 +63,7 @@ class DataExporter:
             writer.writerow([
                 log.id,
                 AuditLogger.format_utc(log.created_at) if log.created_at else "",
+                normalize_audit_source(log.source),
                 _sanitize_csv_cell(log.prompt),
                 _sanitize_csv_cell(log.user_id),
                 _sanitize_csv_cell(log.client_ip),
@@ -77,6 +87,8 @@ class DataExporter:
         start_date: datetime | None = None,
         end_date: datetime | None = None,
         limit: int = 10000,
+        source: str | None = None,
+        q: str | None = None,
     ) -> tuple[str, bytes]:
         """导出审计日志为 JSON 格式。"""
         query = db.query(AuditLog)
@@ -84,6 +96,13 @@ class DataExporter:
             query = query.filter(AuditLog.created_at >= start_date)
         if end_date:
             query = query.filter(AuditLog.created_at <= end_date)
+        if q and q.strip():
+            query = query.filter(AuditLog.prompt.contains(q.strip()))
+        if source:
+            if source == "unknown":
+                query = query.filter((AuditLog.source == "unknown") | (AuditLog.source.is_(None)))
+            else:
+                query = query.filter(AuditLog.source == source)
 
         logs = query.order_by(AuditLog.created_at.desc()).limit(limit).all()
 
@@ -92,6 +111,7 @@ class DataExporter:
             items.append({
                 "id": log.id,
                 "time": AuditLogger.format_utc(log.created_at) if log.created_at else "",
+                "source": normalize_audit_source(log.source),
                 "prompt": log.prompt,
                 "user_id": log.user_id,
                 "client_ip": log.client_ip,

@@ -66,7 +66,7 @@ def upgrade() -> None:
     # ── approval_records ─────────────────────────────────────
     op.create_table(
         "approval_records",
-        sa.Column("id", sa.String(16), primary_key=True),
+        sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("thread_id", sa.String(128), server_default="default", nullable=True, index=True),
         sa.Column("user_input", sa.Text, server_default="", nullable=True),
         sa.Column("risk_score", sa.Float, server_default="0.0", nullable=True),
@@ -149,8 +149,8 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime, nullable=True),
     )
     op.create_index("ix_llm_configs_provider_enabled", "llm_configs", ["provider", "enabled"])
-    # provider 单列索引（models.py 中 provider 字段 index=True 隐式创建）
-    op.create_index("ix_llm_configs_provider", "llm_configs", ["provider"])
+    # provider 单列索引由 sa.Column("provider", ..., index=True) 自动创建，
+    # 不能再显式 create_index，否则 SQLite/PostgreSQL 都会报 index already exists。
 
     # ── api_keys ─────────────────────────────────────────────
     op.create_table(

@@ -115,15 +115,6 @@ class _BgeM3Embedding(BaseEmbedding):
 class ChromaVectorStoreWrapper:
     """基于 LlamaIndex + ChromaDB 的持久化向量存储，集成文档安全扫描。"""
 
-    # 受信来源白名单 — 这些来源的文档跳过内容安全扫描（如安全研究资料）
-    TRUSTED_SOURCES = {
-        "owasp_llm_01", "owasp_llm_01_deep", "jailbreak_taxonomy",
-        "attack_patterns", "rag_security", "agent_security",
-        "llm_evaluation", "ai_security_standards", "defense_in_depth",
-        "security_tools", "best_practices", "incident_response",
-        "mitre_atlas",
-    }
-
     def __init__(self, collection_name: str = "rag_docs", llm=None):
         os.makedirs(str(CHROMA_PATH), exist_ok=True)
 
@@ -168,10 +159,14 @@ class ChromaVectorStoreWrapper:
         return self._index
 
     def add_documents(
-        self, content: str, source: str = "upload"
+        self, content: str, source: str = "upload", trusted: bool = False
     ) -> dict:
-        # 受信来源跳过安全扫描（安全研究资料等）
-        if source in self.TRUSTED_SOURCES:
+        """写入文档。
+
+        trusted 只能由服务端内部种子/运维脚本显式传入，绝不能来自 HTTP 请求体、
+        文件名或客户端可控的 source；否则会重现“按 source 名跳过扫描”的绕过。
+        """
+        if trusted:
             scan_result = {"trust_score": 1.0, "action": "ALLOW", "findings": []}
         else:
             scan_result = self._scanner.scan(content, source)

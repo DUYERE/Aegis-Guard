@@ -1,4 +1,5 @@
 """MCP 工具管理路由：/mcp/*。"""
+import os
 import socket
 import subprocess
 import sys
@@ -38,6 +39,16 @@ def _is_port_in_use(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def _mcp_auth_info(project_root: Path) -> dict:
+    """返回 MCP 认证提示，不暴露 token 明文。"""
+    return {
+        "auth_required": True,
+        "auth_token_file": None
+        if os.getenv("MCP_SERVER_TOKEN")
+        else str(project_root / "data" / "mcp_server_token.txt"),
+    }
+
+
 @router.post("/server/start")
 def mcp_server_start(body: Optional[MCPServerAction] = None, _admin: User = Depends(require_user_admin)):
     """启动 MCP Server 子进程（streamable-http 传输）。
@@ -46,6 +57,7 @@ def mcp_server_start(body: Optional[MCPServerAction] = None, _admin: User = Depe
     独立监听端口；所有工具调用仍经 MCPExecutor 安全扫描。
     """
     global _mcp_process, _mcp_port
+    project_root = Path(__file__).parent.parent.resolve()
 
     # 已有进程存活 → 直接返回
     if _mcp_process is not None and _mcp_process.poll() is None:
@@ -57,6 +69,7 @@ def mcp_server_start(body: Optional[MCPServerAction] = None, _admin: User = Depe
             "pid": _mcp_process.pid,
             "tools_count": len(get_mcp_registry().list_tools()),
             "message": "MCP Server 已在运行",
+            **_mcp_auth_info(project_root),
         }
 
     port = (body.port if body and body.port else _MCP_DEFAULT_PORT)
@@ -68,7 +81,6 @@ def mcp_server_start(body: Optional[MCPServerAction] = None, _admin: User = Depe
             detail=f"端口 {port} 已被占用，请先释放该端口或指定其他端口",
         )
 
-    project_root = Path(__file__).parent.parent.resolve()
     creationflags = 0
     if sys.platform == "win32":
         # 独立进程组，便于 terminate 时干净退出，不受 Ctrl+C 信号干扰
@@ -121,6 +133,7 @@ def mcp_server_start(body: Optional[MCPServerAction] = None, _admin: User = Depe
         "pid": proc.pid,
         "tools_count": len(get_mcp_registry().list_tools()),
         "message": "MCP Server 已启动" if ready else "MCP Server 正在启动中",
+        **_mcp_auth_info(project_root),
     }
 
 
@@ -166,6 +179,7 @@ def mcp_server_status(_user: User = Depends(require_login)):
         "url": f"http://{_MCP_HOST}:{_mcp_port}/mcp",
         "pid": _mcp_process.pid if running else None,
         "tools_count": len(get_mcp_registry().list_tools()),
+        **_mcp_auth_info(Path(__file__).parent.parent.resolve()),
     }
 
 

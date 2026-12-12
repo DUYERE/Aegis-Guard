@@ -195,4 +195,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=40s --retries=5 \
     CMD curl -fsS http://127.0.0.1:8000/healthz || exit 1
 
-CMD ["sh", "-c", "alembic upgrade head && python -m uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1"]
+CMD ["sh", "-c", "python -m scripts.bootstrap_db && python -m uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1"]

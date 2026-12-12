@@ -95,6 +95,13 @@ def input_node(state: dict) -> dict:
             config = get_llm_config_by_id(model_id)
             if config and config.get("api_key"):
                 scan_llm = get_llm_client(config)
+        else:
+            # 未显式指定模型时，使用 UI/环境变量中的 active model，
+            # 否则 Agent 的 LLM judge 会永远拿不到客户端，judge 恒为 None。
+            from core.llm_provider import get_active_llm_config, get_llm_client
+            active_config = get_active_llm_config()
+            if active_config and active_config.get("api_key"):
+                scan_llm = get_llm_client(active_config)
         context = _get_pipeline().run(user_input, llm=scan_llm)
         detections = [d.model_dump() for d in context.detections]
         # 将 LLM 评审（llm_judge）结论并入检测结果，使前端「检查详情」可展示，
@@ -115,29 +122,48 @@ def input_node(state: dict) -> dict:
         # 拼接后的完整文本做二次扫描，检测上下文中的投毒 payload 是否与用户输入
         # 组合后构成间接注入攻击。
         indirect_detection = None
-        if memory_context and memory_context.strip() and context.policy.action != "BLOCK":
+        # 只把历史中的用户消息当作外部上下文，不扫描助手自己的解释文本。
+        # 否则助手在正常回答里提到 DAN/jailbreak 等安全术语，会被下一轮
+        # 误判成「上下文注入」，让平台无法讨论自身领域。
+        indirect_context = "\n".join(
+            line for line in (memory_context or "").splitlines()
+            if line.startswith("[User]:")
+        )
+        if indirect_context.strip() and context.policy.action != "BLOCK":
             try:
                 from security.detectors.indirect_injection import IndirectInjectionDetector
                 indirect = IndirectInjectionDetector()
-                indirect_detection = indirect.detect_indirect(user_input, memory_context)
+                indirect_detection = indirect.detect_indirect(user_input, indirect_context)
                 if indirect_detection and indirect_detection.get("risk"):
                     detections.append(indirect_detection)
-                    # 升级风险分：取 max(独立扫描分, 间接注入分)
-                    indirect_score = indirect_detection.get("score", 0.0)
-                    if indirect_score > context.risk.overall_score:
-                        context.risk.overall_score = min(indirect_score, 1.0)
-                        # 重新判定 action
+                    # 间接注入必须进入最终风险，而不是只做展示：
+                    # 将分数并入 rule_risk 后再统一 merge/policy，避免随后
+                    # merger.merge() 用原始 rule_risk 覆盖掉 indirect 分数。
+                    indirect_score = float(indirect_detection.get("score", 0.0) or 0.0)
+                    if indirect_score > context.rule_risk.overall_score:
+                        from security.models import DetectionResult
+                        context.rule_risk.details.append(DetectionResult(
+                            detector=indirect_detection.get("detector", "IndirectInjectionDetector"),
+                            risk=bool(indirect_detection.get("risk", False)),
+                            score=indirect_score,
+                            reason=indirect_detection.get("reason", "") or "",
+                            matched_rules=list(indirect_detection.get("new_matches", []) or []),
+                        ))
+                        context.rule_risk.overall_score = min(indirect_score, 1.0)
+                        # 不直接改 blocked：保持 REVIEW 语义，由统一 PolicyEngine 决定；
+                        # 若 LLM judge 开启，RiskMerger 会重新计算 blocked。
                         from security.risk_engine import RiskMerger
                         merger = RiskMerger()
-                        merged_risk = merger.merge(context.rule_risk, context.judge, llm_enabled=True)
+                        context.risk = merger.merge(
+                            context.rule_risk,
+                            context.judge,
+                            llm_enabled=context.llm_enabled,
+                        )
                         from security.policy_engine import PolicyEngine
-                        policy = PolicyEngine()
-                        new_policy = policy.decide(merged_risk)
-                        context.risk = merged_risk
-                        context.policy = new_policy
+                        context.policy = PolicyEngine().decide(context.risk)
                     logger.info(
                         "Indirect injection detected: user=%s scored %.2f, new_matches=%s",
-                        thread_id, indirect_detection.get("score", 0.0),
+                        thread_id, indirect_score,
                         indirect_detection.get("new_matches", []),
                     )
             except Exception as exc:

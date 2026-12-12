@@ -255,7 +255,7 @@ MITRE ATLAS 官方资源：https://atlas.mitre.org
 
 # ── 执行入库 ──────────────────────────────────────────────────
 for source, content in documents:
-    result = store.add_documents(content.strip(), source)
+    result = store.add_documents(content.strip(), source, trusted=True)
     if result["ingested"]:
         print(f"  [OK] {source}: {result['chunks_added']} chunks")
     else:

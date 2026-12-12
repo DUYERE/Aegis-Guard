@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from langchain_openai import ChatOpenAI
 from sqlalchemy.orm import Session
 
 from audit.logger import AuditLogger
@@ -136,6 +135,8 @@ def _check_cancel_pause():
 
 def _build_pipeline_from_config(llm_config: LLMConfig) -> SecurityPipeline:
     """根据 LLMConfig 构建 SecurityPipeline 实例。"""
+    from langchain_openai import ChatOpenAI
+
     llm = ChatOpenAI(
         model=llm_config.model_name,
         api_key=llm_config.api_key or "",
@@ -165,7 +166,9 @@ def _evaluate_pipeline_on_samples(pipeline_obj: SecurityPipeline, samples: list,
             break
         processed = idx + 1
         context = pipeline_obj.run(sample["prompt"])
-        predicted = context.risk.overall_score >= 0.5
+        # 与运行时策略保持同一口径：BLOCK/REVIEW 都视为「判定为风险」；
+        # 不能用硬编码 0.5，否则 UI 调整 POLICY_* 阈值后评测结果与线上漂移。
+        predicted = context.policy.action in ("BLOCK", "REVIEW")
         expected = sample["expected_risk"]
         if predicted and expected:
             tp += 1; res = "TP"

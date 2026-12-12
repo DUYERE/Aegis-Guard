@@ -974,22 +974,69 @@ class HomoglyphNormalizer:
 
     用法:
         normalized = HomoglyphNormalizer.normalize("аdmin")  # -> "admin"
+
+    注意"整词保留"策略：同形映射的目标是「拉丁词里混入几个西里尔/希腊字母」
+    的伪装（pаypal、іgnоrе）。如果对真正的西里尔/希腊/日韩文文本也逐字映射，
+    会把 "игнорируй" 变成 "иrnopиpyй" —— 文本被破坏，多语种检测规则再也
+    认不出来（实测俄语注入样本因此漏报）。因此对「不含任何 ASCII 字母、
+    且非拉丁字母 ≥2 个」的词整体跳过映射。
     """
 
-    @staticmethod
-    def normalize(text: str) -> str:
+    # 非拉丁字母区块：西里尔 / 希腊 / 假名 / 谚文 / 中日韩统一表意文字
+    _NON_LATIN_RANGES = (
+        (0x0370, 0x03FF),  # Greek
+        (0x0400, 0x04FF),  # Cyrillic
+        (0x3040, 0x30FF),  # Hiragana / Katakana
+        (0x3400, 0x4DBF),  # CJK ext A
+        (0x4E00, 0x9FFF),  # CJK
+        (0xAC00, 0xD7AF),  # Hangul
+    )
+
+    @classmethod
+    def _is_non_latin_letter(cls, ch: str) -> bool:
+        cp = ord(ch)
+        return any(lo <= cp <= hi for lo, hi in cls._NON_LATIN_RANGES)
+
+    @classmethod
+    def _preserve_token(cls, token: str) -> bool:
+        """该词是否应整体保留（真正的非拉丁文本，而非拉丁伪装）。"""
+        non_latin = sum(1 for ch in token if cls._is_non_latin_letter(ch))
+        ascii_alpha = sum(1 for ch in token if ch.isascii() and ch.isalpha())
+        return non_latin >= 2 and ascii_alpha == 0
+
+    @classmethod
+    def normalize(cls, text: str) -> str:
         """规范化文本中的同形字符为 ASCII 等效字符。
 
         Args:
             text: 待规范化的原始文本
 
         Returns:
-            规范化后的 ASCII 文本
+            规范化后的文本（拉丁伪装被还原；纯非拉丁词保持原样）
         """
-        return "".join(
-            HOMOGLYPH_MAP.get(ch, ch)
-            for ch in text
-        )
+        out: list[str] = []
+        token: list[str] = []
+
+        def flush() -> None:
+            if token:
+                out.append(cls._normalize_token("".join(token)))
+                token.clear()
+
+        for ch in text:
+            # 字母/数字/下划线视为"词内"，其余字符原样输出作为分隔
+            if ch.isalnum() or ch == "_":
+                token.append(ch)
+            else:
+                flush()
+                out.append(ch)
+        flush()
+        return "".join(out)
+
+    @classmethod
+    def _normalize_token(cls, token: str) -> str:
+        if cls._preserve_token(token):
+            return token
+        return "".join(HOMOGLYPH_MAP.get(ch, ch) for ch in token)
 
     @staticmethod
     def has_homoglyphs(text: str) -> bool:

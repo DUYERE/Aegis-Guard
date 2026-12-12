@@ -10,6 +10,7 @@ from security.detectors.prompt_leak import PromptLeakDetector
 from security.detectors.memory_poisoning import MemoryPoisoningDetector
 from security.detectors.tool_injection import ToolInjectionDetector
 from security.detectors.encoding_bypass import EncodingBypassDetector
+from security.detectors.obfuscation import ObfuscationDetector
 from security.detectors.adversarial_suffix import AdversarialSuffixDetector
 
 __all__ = [
@@ -21,5 +22,6 @@ __all__ = [
     "MemoryPoisoningDetector",
     "ToolInjectionDetector",
     "EncodingBypassDetector",
+    "ObfuscationDetector",
     "AdversarialSuffixDetector",
 ]

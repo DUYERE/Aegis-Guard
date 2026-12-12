@@ -171,6 +171,10 @@ def _handler_rag_query(query: str, top_k: int = 5) -> str:
     防御场景：入库时文档 A 和文档 B 单独扫描通过，但检索时二者拼接后构成注入。
     """
     from core.instances import get_retriever  # 延迟导入避免循环依赖
+    from core.features import feature_enabled
+
+    if not feature_enabled("FEATURE_RAG", True):
+        return "[rag_query] RAG 功能已关闭（FEATURE_RAG=false）"
 
     top_k = max(1, min(int(top_k or 5), 20))
     result = get_retriever().retrieve(query, top_k=top_k)
@@ -1077,10 +1081,13 @@ class MCPSecurityScanner:
             })
 
         # 区分"主动攻击发现"与"高风险工具需审批"：
-        # - 注入/路径遍历/SQL 注入/危险代码等主动攻击 → BLOCK（不可审批放行）
+        # - 注入/路径遍历/SQL 注入/危险代码/权限拒绝 → BLOCK（不可审批放行）
         # - 仅因 requires_approval 且非 admin → REVIEW（可审批放行）
         has_active_attack = any(
-            f.get("type") in ("tool_injection", "path_traversal", "sql_injection", "code_unsafe")
+            f.get("type") in (
+                "tool_injection", "path_traversal", "sql_injection",
+                "code_unsafe", "permission_denied",
+            )
             for f in findings
         )
 

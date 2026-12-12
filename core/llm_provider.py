@@ -17,8 +17,6 @@ Docker 部署建议：
 from __future__ import annotations
 import threading
 
-from langchain_openai import ChatOpenAI
-
 from config import Config
 from database.models import LLMConfig, SessionLocal, SystemSetting, get_db
 
@@ -253,6 +251,11 @@ def get_llm_client(config=None):
         raise RuntimeError(
             "LLM 未配置。请通过前端「大模型配置」页面或环境变量 LLM_API_KEY 等配置。"
         )
+
+    # 延迟导入：langchain_openai 会连带加载 OpenAI 的完整 Pydantic 类型树，
+    # 在 Windows + Python 3.10 上导入耗时可达数十秒。应用启动时不应该为
+    # 一个可能未配置的 LLM 阻塞全部路由注册。
+    from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
         model=config["model_name"],

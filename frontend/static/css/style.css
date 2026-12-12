@@ -925,66 +925,139 @@ tr.clickable:hover td { background: var(--primary-light); }
   background: var(--danger, #ef4444); color: #fff;
 }
 
-/* ═══════════════════════════════════════════════ System Config Panel (系统集成配置) */
-/* 设计目标：去边框、留白充足、分区用细分隔线而非独立卡片，避免"碎片化"观感 */
-.cfg-panel { display: flex; flex-direction: column; gap: 30px; }
+/* ═══════════════════════════════════════════════ System Config (系统集成配置) */
+/* 结构：顶部操作条 + 左侧分组导航 + 右侧单组表单。
+   一次只展示一组，避免 10 个分组纵向堆叠；表单统一"左标签 / 右控件"两列，
+   不再按分组切 2~3 列导致列宽、留白与对齐各不相同。 */
+.cfg-card { padding: 0; overflow: hidden; }
 
-.cfg-section { position: relative; }
-
-.cfg-section-head {
-  display: flex; align-items: center; gap: 11px;
-  margin-bottom: 16px; padding-bottom: 11px;
-  border-bottom: 1px solid var(--border);
+.cfg-topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap; padding: 18px 22px;
+  border-bottom: 1px solid var(--border); background: var(--bg-card);
 }
-.cfg-section-icon {
-  width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center; font-size: 16px;
-  background: var(--primary-light); color: var(--primary);
+.cfg-topbar-title { min-width: 0; }
+.cfg-topbar-title h3 { margin: 0; font-size: 16px; letter-spacing: .2px; }
+.cfg-topbar-title p { margin-top: 5px; line-height: 1.5; max-width: 760px; }
+.cfg-topbar-actions { display: flex; align-items: center; gap: 10px; }
+.cfg-inline-flag {
+  display: inline-block; padding: 0 5px; border-radius: 4px;
+  font-size: 11px; font-weight: 600; color: var(--warning);
+  background: var(--warning-light); vertical-align: 1px; line-height: 1.6;
 }
-.cfg-section-titles { min-width: 0; flex: 1; }
-.cfg-section-title { font-size: 15px; font-weight: 600; color: var(--text); line-height: 1.3; }
-.cfg-section-desc { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.cfg-dirty {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; font-weight: 500; color: var(--warning); white-space: nowrap;
+}
+.cfg-dirty::before {
+  content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--warning);
+}
 
+.cfg-layout { display: grid; grid-template-columns: 238px minmax(0, 1fr); }
+
+/* ── 左侧分组导航 ── */
+.cfg-nav {
+  border-right: 1px solid var(--border);
+  padding: 16px 10px 20px; background: var(--bg-input);
+  min-width: 0;
+}
+.cfg-nav-group {
+  margin: 16px 10px 6px; font-size: 11px; font-weight: 600;
+  letter-spacing: .06em; color: var(--text-muted);
+}
+.cfg-nav-group:first-child { margin-top: 0; }
+.cfg-nav-item {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 8px 10px; margin-bottom: 2px; border: 1px solid transparent;
+  border-radius: 8px; background: transparent; color: var(--text-secondary);
+  font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.cfg-nav-item:hover { background: var(--bg-hover); color: var(--text); }
+.cfg-nav-item.active {
+  background: var(--bg-card); border-color: var(--border);
+  color: var(--text); font-weight: 600;
+}
+.cfg-nav-item:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 1px; }
+.cfg-nav-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; flex-shrink: 0; color: var(--text-muted);
+}
+.cfg-nav-icon svg { width: 16px; height: 16px; display: block; }
+.cfg-nav-item.active .cfg-nav-icon { color: var(--text); }
+.cfg-nav-label {
+  flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.cfg-nav-count {
+  flex-shrink: 0; font-size: 11px; color: var(--text-muted);
+  font-variant-numeric: tabular-nums; letter-spacing: .02em;
+}
+.cfg-nav-restart {
+  width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+  background: var(--warning);
+}
+
+/* ── 右侧单组表单 ── */
+.cfg-panes { padding: 22px 26px 26px; min-width: 0; }
+.cfg-pane[hidden] { display: none !important; }
+.cfg-pane-head {
+  display: flex; align-items: flex-start; gap: 14px;
+  padding-bottom: 14px; border-bottom: 1px solid var(--border);
+}
+.cfg-pane-head-main { flex: 1; min-width: 0; }
+.cfg-pane-title { font-size: 16px; font-weight: 600; color: var(--text); letter-spacing: .2px; }
+.cfg-pane-desc { font-size: 12px; color: var(--text-muted); margin-top: 4px; line-height: 1.5; }
 .cfg-restart-pill {
-  flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px;
-  padding: 4px 11px; border-radius: 20px; font-size: 11px; font-weight: 600;
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 500;
   background: var(--warning-light); color: var(--warning); white-space: nowrap;
 }
+.cfg-restart-pill svg { width: 12px; height: 12px; flex-shrink: 0; }
 
-/* 字段区内多列自适应网格，减少纵向长度、更松弛 */
-.cfg-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 18px 22px;
+.cfg-rows { display: flex; flex-direction: column; }
+.cfg-row {
+  display: grid; grid-template-columns: 190px minmax(0, 1fr);
+  gap: 20px; align-items: start;
+  padding: 14px 0; border-bottom: 1px solid var(--border);
 }
-
-/* 默认：标签在上、控件在下（现代表单卡片观感，避免左右挤压） */
-.cfg-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-.cfg-field-label {
-  font-size: 12.5px; color: var(--text-secondary); font-weight: 500; line-height: 1.35;
-  display: flex; align-items: center; gap: 5px;
+.cfg-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.cfg-row-label {
+  padding-top: 9px; font-size: 12.5px; font-weight: 500;
+  color: var(--text-secondary); line-height: 1.45; min-width: 0;
 }
-.cfg-field-help { color: var(--text-muted); font-size: 12px; cursor: help; flex-shrink: 0; }
-.cfg-control { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
-.cfg-control .form-input { width: 100%; }
-
-/* 布尔项：标签与开关同一行，更紧凑 */
-.cfg-field--switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
-.cfg-field--switch .cfg-field-label { margin-bottom: 0; }
+.cfg-row-main { min-width: 0; }
+.cfg-row-control { max-width: 560px; min-width: 0; }
+.cfg-row--compact .cfg-row-control { max-width: 220px; }
+/* 布尔项：标题与说明在左，开关贴右，避免开关后出现大片空白 */
+.cfg-row--switch { grid-template-columns: minmax(0, 1fr) 42px; align-items: start; }
+.cfg-row--switch .cfg-row-label-wrap { min-width: 0; }
+.cfg-row--switch .cfg-row-label {
+  padding-top: 2px; font-size: 13px; font-weight: 500; color: var(--text);
+}
+.cfg-row--switch .cfg-row-help { margin-top: 5px; max-width: none; }
+.cfg-row--switch .cfg-switch { margin-top: 0; }
+.cfg-row-control--switch { width: 42px; max-width: 42px; }
+.cfg-row-help {
+  margin-top: 6px; font-size: 11.5px; line-height: 1.5;
+  color: var(--text-muted); max-width: 560px;
+}
+.cfg-row-control .form-input { width: 100%; }
 
 /* secret 包裹 */
-.cfg-secret { position: relative; flex: 1; display: flex; min-width: 0; }
+.cfg-secret { position: relative; display: flex; width: 100%; min-width: 0; }
 .cfg-secret .form-input { padding-right: 40px; }
 .cfg-secret-toggle {
   position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
-  width: 30px; height: 30px; border: none; background: transparent; color: var(--text-muted);
-  cursor: pointer; border-radius: 6px; font-size: 14px; line-height: 1;
+  width: 28px; height: 28px; border: none; background: transparent; color: var(--text-muted);
+  cursor: pointer; border-radius: 6px; line-height: 1;
   display: flex; align-items: center; justify-content: center; transition: all .15s ease;
 }
+.cfg-secret-toggle svg { width: 16px; height: 16px; }
 .cfg-secret-toggle:hover { background: var(--bg-hover); color: var(--text); }
 
 /* 开关 */
-.cfg-switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; }
+.cfg-switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; margin-top: 3px; }
 .cfg-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
 .cfg-switch .slider {
   position: absolute; inset: 0; cursor: pointer; border-radius: 999px;
@@ -995,34 +1068,45 @@ tr.clickable:hover td { background: var(--primary-light); }
   border-radius: 50%; background: #fff; transition: transform var(--transition);
 }
 .cfg-switch input:checked + .slider { background: var(--primary); }
-.cfg-switch input:checked + .slider::before { transform: translateX(18px); }
+.cfg-switch input:checked + .slider::before { transform: translateX(18px); background: var(--bg-card); }
 .cfg-switch input:focus-visible + .slider { box-shadow: 0 0 0 3px var(--primary-light); }
 
-@media (max-width: 720px) {
-  .cfg-fields { grid-template-columns: 1fr; gap: 14px; }
-}
-
-/* 密码策略分组 + 实时预览卡 */
-.cfg-subgroup {
-  border: 1px solid var(--border); border-radius: 10px;
-  padding: 14px 16px 16px; background: var(--bg-input);
-  margin-bottom: 16px;
-}
-.cfg-subgroup:last-child { margin-bottom: 0; }
-.cfg-subgroup-title {
-  font-size: 13px; font-weight: 600; color: var(--text);
-  margin-bottom: 12px; display: flex; flex-direction: column; gap: 3px;
-}
-.cfg-subgroup-desc { font-size: 11.5px; font-weight: 400; color: var(--text-muted); }
-.cfg-subgroup .cfg-fields { gap: 14px 20px; }
-
+/* 密码策略：预览卡 + 子分组（子分组不再套卡片，用标题与分隔线区分） */
 .pwd-summary-card {
-  border: 1px solid var(--primary-light); background: var(--primary-light);
-  border-radius: 10px; padding: 14px 16px; margin-bottom: 18px;
+  border: 1px solid var(--border); border-left: 3px solid var(--primary);
+  background: var(--bg-input); border-radius: 8px;
+  padding: 14px 16px; margin: 16px 0 2px; max-width: 760px;
 }
-.pwd-summary-title { font-size: 13px; font-weight: 600; color: var(--primary); margin-bottom: 6px; }
+.pwd-summary-title {
+  font-size: 12px; font-weight: 600; color: var(--text-secondary);
+  letter-spacing: .3px; margin-bottom: 6px;
+}
 .pwd-summary-text { font-size: 13px; color: var(--text); line-height: 1.55; }
 .pwd-summary-note { font-size: 11.5px; color: var(--text-muted); margin-top: 6px; }
+
+.cfg-sub-head { padding: 18px 0 2px; }
+.cfg-sub-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.cfg-sub-desc { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; line-height: 1.45; }
+
+@media (max-width: 900px) {
+  .cfg-layout { grid-template-columns: 1fr; }
+  .cfg-nav {
+    display: flex; gap: 6px; overflow-x: auto;
+    padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--border);
+  }
+  .cfg-nav-group { display: none; }
+  .cfg-nav-item { width: auto; flex-shrink: 0; white-space: nowrap; margin-bottom: 0; }
+  .cfg-nav-count { display: none; }
+  .cfg-panes { padding: 18px; }
+  .cfg-row { grid-template-columns: 1fr; gap: 6px; padding: 12px 0; }
+  .cfg-row-label { padding-top: 0; }
+  .cfg-row-control { max-width: none; }
+  .cfg-row--compact .cfg-row-control { max-width: 220px; }
+  /* 布尔项在窄屏仍保持"标题在左、开关在右" */
+  .cfg-row--switch { grid-template-columns: minmax(0, 1fr) 42px; align-items: center; }
+  .cfg-row--switch .cfg-row-label { padding-top: 0; }
+  .cfg-row-control--switch { max-width: 42px; }
+}
 
 /* ═══════════════════════════════════════════════ 扫描标签按钮（迁自 index.html 内联 style） */
 .scan-tab-btn{background:transparent!important;border:none!important;border-bottom:2px solid transparent!important;border-radius:0!important;padding:8px 14px!important;color:var(--text-muted)!important;font-weight:500;}

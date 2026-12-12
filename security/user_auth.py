@@ -136,23 +136,18 @@ JWT_TTL_HOURS = int(get_setting("JWT_TTL_HOURS", env_var="JWT_TTL_HOURS") or "12
 # 仅当显式通过环境变量 DEFAULT_ADMIN_PASSWORD 提供时才使用；否则运行时生成随机合规口令
 # 并打印到 stdout 一次（M-3 修复：不再写入 logger/日志文件，仅通过容器 logs 可见）。
 DEFAULT_ADMIN_USERNAME = os.getenv("DEFAULT_ADMIN_USERNAME", "admin")
+# 已知历史模板/示例口令：即使使用者从旧版 .env 带过来，也绝不用于初始化。
+_KNOWN_INSECURE_DEFAULT_PASSWORDS = {
+    "ChangeMe@StrongPwd123",
+    "Admin@123",
+    "admin123",
+    "password",
+}
 _env_admin_password = os.getenv("DEFAULT_ADMIN_PASSWORD")
-if _env_admin_password:
-    DEFAULT_ADMIN_PASSWORD = _env_admin_password
-else:
-    import secrets as _s, string as _str
-    _alphabet = _str.ascii_letters + _str.digits + "!@#$%"
-    DEFAULT_ADMIN_PASSWORD = "A" + "".join(_s.choice(_alphabet) for _ in range(11)) + "@1"
-    _msg = (
-        "\n"
-        "╔══════════════════════════════════════════════════════════════╗\n"
-        "║  DEFAULT_ADMIN_PASSWORD 未设置，已生成随机初始管理员口令     ║\n"
-        "║  请立即复制保存（首次登录后将要求修改）：                    ║\n"
-        f"║  {DEFAULT_ADMIN_PASSWORD:<56s}║\n"
-        "╚══════════════════════════════════════════════════════════════╝\n"
-    )
-    print(_msg, flush=True)
-    logger.info("DEFAULT_ADMIN_PASSWORD not set — generated random admin password (displayed on stdout only, not in logs)")
+# 不在模块导入时生成/打印口令：导入 user_auth 的脚本、健康检查或多 worker
+# 进程都会执行到这里，打印出的口令既不是实际初始化的口令，也会污染日志。
+# 留空时由 ensure_default_admin() 在真正创建首个 admin 时生成一次。
+DEFAULT_ADMIN_PASSWORD = _env_admin_password or ""
 
 
 # ── 密码哈希 ──────────────────────────────────────────────────
@@ -334,8 +329,8 @@ def ensure_default_admin() -> None:
     仅当 admin 用户不存在时才创建，密码修改后重启不会重置。
     创建时标记 must_change_password=1，首次登录后强制修改密码。
 
-    若 DEFAULT_ADMIN_PASSWORD 不符合密码策略，自动回退到合规的临时密码
-    'Admin@123' 并记录警告，确保初始化不会因策略校验失败而中断。
+    若 DEFAULT_ADMIN_PASSWORD 不符合密码策略，或仍是历史模板里的已知口令，
+    自动生成随机合规临时密码并输出到 stdout，确保初始化不会以弱口令完成。
     """
     init_db()
     db = SessionLocal()
@@ -344,9 +339,11 @@ def ensure_default_admin() -> None:
         if existing is not None:
             logger.info("Admin user '%s' already exists, skip initialization.", DEFAULT_ADMIN_USERNAME)
             return
-        # 校验默认密码是否符合策略，不合规则回退到合规临时密码
+        # 校验默认密码是否符合策略，不合规则回退到随机合规密码
         admin_password = DEFAULT_ADMIN_PASSWORD
         policy_errors = validate_password(admin_password, username=DEFAULT_ADMIN_USERNAME)
+        if admin_password in _KNOWN_INSECURE_DEFAULT_PASSWORDS:
+            policy_errors = list(policy_errors) + ["使用已知历史默认口令"]
         if policy_errors:
             # 用户提供的 DEFAULT_ADMIN_PASSWORD 不符合策略：
             # 不再回退到众所周知的固定口令，而是生成随机合规密码并记录，
@@ -492,6 +489,9 @@ class ApiKeyUser:
     role: str = "user"
     username: str = "api_key"
     label: str = ""
+    environment: str = "prod"
+    scopes: tuple = ()
+    expires_at: int = 0
     id: int = 0
     display_name: str = "API Key"
     last_login_at: str = ""
@@ -522,6 +522,9 @@ async def get_api_key_user(
         role=key_info.get("role", "user"),
         username="api_key:" + (key_info.get("label") or key_info.get("key_id", "")),
         label=key_info.get("label", ""),
+        environment=key_info.get("environment", "prod"),
+        scopes=tuple(key_info.get("scopes") or ()),
+        expires_at=key_info.get("expires_at") or 0,
         display_name="API Key: " + (key_info.get("label") or "external"),
     )
 
@@ -552,4 +555,8 @@ async def require_api_access(
     jwt_user = await get_current_user(request, credentials)
     if jwt_user is None:
         raise HTTPException(status_code=401, detail="登录已过期或未登录（支持 JWT 或 API Key 认证）")
+    # 强制改密必须覆盖 API 访问：否则已知初始口令可以在不改密的情况下
+    # 直接调用 /scan 等接口，绕过 require_login 的白名单限制。
+    if getattr(jwt_user, "must_change_password", 0):
+        raise HTTPException(status_code=403, detail="请先修改密码后再继续操作")
     return jwt_user

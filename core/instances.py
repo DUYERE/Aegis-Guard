@@ -40,6 +40,7 @@ _event_loop: Optional[asyncio.AbstractEventLoop] = None
 # 特别保护 get_retriever()：bge-m3 模型 2.3GB，并发创建会内存翻倍甚至 OOM
 _llm_lock = threading.Lock()
 _pipeline_lock = threading.Lock()
+_rules_pipeline_lock = threading.Lock()
 _tool_policy_lock = threading.Lock()
 _rate_limiter_lock = threading.Lock()
 _retriever_lock = threading.Lock()
@@ -77,13 +78,35 @@ _pipeline = None
 
 
 def get_pipeline():
-    """获取 SecurityPipeline 单例（延迟初始化，保障 init_db 先执行）。"""
+    """获取 SecurityPipeline 单例（延迟初始化，保障 init_db 先执行）。
+
+    FEATURE_LLM_JUDGE=false 时强制使用 rules-only pipeline，避免每次 /scan
+    都触发一次模型调用；Agent 自身的模型调用不受影响。
+    """
     global _pipeline
     if _pipeline is None:
         with _pipeline_lock:
             if _pipeline is None:  # double-check
-                _pipeline = SecurityPipeline(get_llm())
+                from core.features import feature_enabled
+                llm = get_llm() if feature_enabled("FEATURE_LLM_JUDGE", True) else None
+                _pipeline = SecurityPipeline(llm)
     return _pipeline
+
+
+# ── 规则-only 扫描流水线（网关快路径） ────────────────────────
+# 网关默认不应因为 LLM Judge 把每个请求拖慢数秒；这里单独维护一个
+# 不持有 LLM 的流水线，规则、阈值与主流水线保持一致。
+_rules_pipeline = None
+
+
+def get_rules_pipeline():
+    """获取不启用 LLM Judge 的 SecurityPipeline 单例。"""
+    global _rules_pipeline
+    if _rules_pipeline is None:
+        with _rules_pipeline_lock:
+            if _rules_pipeline is None:  # double-check
+                _rules_pipeline = SecurityPipeline(None)
+    return _rules_pipeline
 
 
 # ── 工具策略引擎 ─────────────────────────────────────────────
@@ -121,11 +144,19 @@ def get_rate_limiter():
 # bge-m3 模型加载耗时 10-30 秒，首次 RAG 请求时才创建，不阻塞应用启动
 # 必须加锁：并发首访问会同时加载 2.3GB 模型，导致内存翻倍甚至 OOM
 _retriever = None
+_test_retriever = None
 
 
 def get_retriever():
-    """延迟获取 RAG 检索器单例。首次调用时初始化 ChromaDB + bge-m3 模型。"""
+    """延迟获取 RAG 检索器单例。首次调用时初始化 ChromaDB + bge-m3 模型。
+
+    FEATURE_RAG=false 时直接拒绝，避免导入 chromadb / llama-index / torch，
+    也避免误触发 2.3GB 嵌入模型加载。
+    """
     global _retriever
+    from core.features import feature_enabled
+    if not feature_enabled("FEATURE_RAG", True):
+        raise RuntimeError("RAG 功能已关闭（FEATURE_RAG=false）；仅防护模式无需安装 Chroma。")
     if _retriever is None:
         with _retriever_lock:
             if _retriever is None:  # double-check
@@ -135,8 +166,31 @@ def get_retriever():
     return _retriever
 
 
+def get_test_retriever():
+    """RAG 验证靶场专用检索器，使用独立 collection 与独立屏蔽来源文件。
+
+    测试文档不会进入生产 `rag_docs`，也不会被 Agent 的 `rag_query` 检索到。
+    """
+    global _test_retriever
+    from pathlib import Path
+    from core.features import feature_enabled
+    if not feature_enabled("FEATURE_RAG", True):
+        raise RuntimeError("RAG 功能已关闭（FEATURE_RAG=false）；仅防护模式无需安装 Chroma。")
+    if _test_retriever is None:
+        with _retriever_lock:
+            if _test_retriever is None:  # double-check
+                from rag.vectorstore import ChromaVectorStoreWrapper
+                from rag.retriever import SecureRetriever
+                blocked_file = Path(__file__).resolve().parent.parent / "data" / "blocked_sources_test.json"
+                _test_retriever = SecureRetriever(
+                    ChromaVectorStoreWrapper(collection_name="rag_test_docs", llm=get_llm()),
+                    blocked_sources_file=blocked_file,
+                )
+    return _test_retriever
+
+
 # ── Dashboard 30 秒缓存 ──────────────────────────────────────
-_dashboard_cache: dict = {"data": None, "timestamp": 0.0, "ttl": 30}
+_dashboard_cache: dict = {"entries": {}, "ttl": 30}
 
 
 def set_event_loop(loop: asyncio.AbstractEventLoop) -> None:

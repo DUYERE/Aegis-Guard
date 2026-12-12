@@ -99,7 +99,9 @@ class ConversationMemory:
         lines = []
         for entry in history:
             role_label = "User" if entry["role"] == "user" else "Assistant"
-            content = entry["content"][:200]
+            # 200 字符截断会让 payload 放在 200 字符之后即可绕过间接注入检测。
+            # 提高到 1000，并保留每个角色前缀，兼顾上下文可用性与检测覆盖。
+            content = entry["content"][:1000]
             lines.append(f"[{role_label}]: {content}")
         return "\n".join(lines)
 

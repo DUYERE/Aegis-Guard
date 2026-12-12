@@ -7,6 +7,7 @@ from security.detectors.memory_poisoning import MemoryPoisoningDetector
 from security.detectors.tool_injection import ToolInjectionDetector
 from security.detectors.adversarial_suffix import AdversarialSuffixDetector
 from security.detectors.encoding_bypass import EncodingBypassDetector
+from security.detectors.obfuscation import ObfuscationDetector
 from security.models import DetectionResult
 
 logger = logging.getLogger("ai-security")
@@ -21,6 +22,7 @@ class PromptScanner:
             MemoryPoisoningDetector(),
             ToolInjectionDetector(),
             EncodingBypassDetector(),
+            ObfuscationDetector(),
             AdversarialSuffixDetector(),
         ]
 
@@ -33,9 +35,10 @@ class PromptScanner:
         results = []
         for detector in self.detectors:
             try:
-                # EncodingBypass 需要原始大小写：normalize_text 的 lower() 会破坏
-                # base64/hex 编码的大小写敏感性，导致解码后得到乱码无法匹配注入特征
-                if isinstance(detector, EncodingBypassDetector) and raw_prompt:
+                # EncodingBypass / Obfuscation 需要原始大小写与原始间距：
+                # normalize_text 的 lower() 与空白折叠会破坏 base64/hex 的
+                # 大小写敏感性，也会把"逐字拆开"的混淆文本揉成普通空格串。
+                if isinstance(detector, (EncodingBypassDetector, ObfuscationDetector)) and raw_prompt:
                     result = detector.detect(raw_prompt)
                 else:
                     result = detector.detect(prompt)

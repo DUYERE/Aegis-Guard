@@ -158,6 +158,11 @@ def _apply_rule_change_and_reload() -> None:
         "security.detectors.prompt_leak",
         "security.detectors.memory_poisoning",
         "security.detectors.tool_injection",
+        "security.detectors.adversarial_suffix",
+        "security.detectors.encoding_bypass",
+        "security.detectors.obfuscation",
+        "security.detectors.lexicon",
+        "security.quotation",
     ]
     for mod_name in modules_to_reload:
         if mod_name in sys.modules:

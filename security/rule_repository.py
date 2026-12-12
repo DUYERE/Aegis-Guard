@@ -1,6 +1,8 @@
 from pathlib import Path
 import logging
+import os
 import re
+import tempfile
 import yaml
 from security.rule import Rule
 
@@ -113,12 +115,25 @@ class RuleRepository:
 
     @staticmethod
     def save_raw(rule_file: str, rules: list[dict]) -> None:
-        """将规则列表写回 YAML 文件（原子写）。"""
+        """将规则列表写回 YAML 文件（同目录临时文件 + os.replace 原子替换）。
+
+        不能直接 open("w")：进程崩溃/磁盘满会留下半截 YAML，而 load() 在解析
+        失败时返回空列表，检测器会静默 fail-open。
+        """
         file_path = Path(__file__).parent / "rules" / f"{rule_file}.yaml"
         # 排序保证可读性：按 name 字母序
         sorted_rules = sorted(rules, key=lambda r: r.get("name", ""))
+        tmp_path = None
         try:
-            with open(file_path, "w", encoding="utf-8") as f:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(file_path.parent),
+                prefix=f".{file_path.stem}.",
+                suffix=".yaml.tmp",
+                delete=False,
+            ) as f:
+                tmp_path = Path(f.name)
                 yaml.safe_dump(
                     {"rules": sorted_rules},
                     f,
@@ -126,9 +141,19 @@ class RuleRepository:
                     sort_keys=False,
                     default_flow_style=False,
                 )
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, file_path)
+            tmp_path = None
         except OSError as exc:
             logger.error("Failed to save rules %s: %s", file_path, exc)
             raise
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     @staticmethod
     def validate_rule_dict(rule: dict, *, partial: bool = False) -> None:

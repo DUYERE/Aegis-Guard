@@ -39,6 +39,7 @@ data/api_keys.txt.migrated
 data/sandbox/
 data/promptfoo_home/
 data/blocked_sources.json
+data/mcp_server_token.txt
 data/checkpoints.db
 .uploads/*
 logs/*

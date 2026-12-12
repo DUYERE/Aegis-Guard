@@ -86,7 +86,24 @@ class RuleEngine:
     ) -> DetectionResult:
         # 仅在规则内容变更时重建自动机
         self._maybe_rebuild(rules)
+        return self._match_prebuilt(detector_name, prompt)
 
+    def match_stable(
+        self,
+        detector_name: str,
+        prompt: str,
+        rules: list,
+    ) -> DetectionResult:
+        """匹配调用方"保证规则集在实例生命周期内不变"的场景。
+
+        用于把规则集在 ``__init__`` 里一次性 ``build`` 好的检测器（如编码绕过、
+        字符混淆）：每次调用再计算一次全量指纹（O(规则数) 字符串拼接）会成为
+        高频路径上的固定开销（387 条规则约 9ms/次）。调用方必须自行调用
+        ``build()``，否则会自动机为空、匹配结果恒为无风险。
+        """
+        return self._match_prebuilt(detector_name, prompt)
+
+    def _match_prebuilt(self, detector_name: str, prompt: str) -> DetectionResult:
         # 在锁内获取引用快照，避免热加载期间读到半成品
         # （Python 引用赋值原子，且 build 完成前不替换实例属性）
         with self._lock:

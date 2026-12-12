@@ -24,30 +24,41 @@ from fastapi.staticfiles import StaticFiles
 
 from config import Config
 from core.error_handlers import register_exception_handlers
+from core.features import feature_enabled
 from core.instances import set_event_loop
 from database.models import init_db
 from security.user_auth import ensure_default_admin
 
-# 路由模块
+# 路由模块：核心控制面始终加载；RAG / Agent / MCP / 评测 / 网关按功能开关
+# 条件加载，避免仅做防护时把 Chroma、bge-m3、deepeval 等重依赖拖进启动路径。
 from routers import (
-    agent,
     audit,
     auth,
     basic,
-    config,
     dashboard,
-    evaluation,
     frontend,
     health,
     llm,
-    mcp,
-    rag,
     rules,
     scan,
     tenant,
     trends,
     ws,
 )
+from routers import config as config_router
+
+rag = agent = mcp = evaluation = gateway = None
+
+if feature_enabled("FEATURE_RAG", True):
+    from routers import rag
+if feature_enabled("FEATURE_AGENT", True):
+    from routers import agent
+if feature_enabled("FEATURE_MCP", True):
+    from routers import mcp
+if feature_enabled("FEATURE_EVALUATION", False):
+    from routers import evaluation
+if feature_enabled("FEATURE_GATEWAY", True):
+    from routers import gateway
 
 
 @asynccontextmanager
@@ -63,10 +74,12 @@ async def lifespan(app: FastAPI):
     asyncio.get_running_loop().run_in_executor(
         None, _check_llm_background
     )
-    # RAG 种子知识库自动导入（后台执行，首次启动时导入预置安全文章）
-    asyncio.get_running_loop().run_in_executor(
-        None, _seed_rag_background
-    )
+    # RAG 种子知识库自动导入（后台执行；仅显式开启 FEATURE_RAG_SEED 时）
+    # 默认关闭，避免仅做防护的部署在首次启动时下载/加载 2.3GB 嵌入模型。
+    if feature_enabled("FEATURE_RAG", True) and feature_enabled("FEATURE_RAG_SEED", False):
+        asyncio.get_running_loop().run_in_executor(
+            None, _seed_rag_background
+        )
     yield
 
 
@@ -103,7 +116,7 @@ def _seed_rag_background():
             if source in existing_sources:
                 skipped += 1
                 continue
-            result = retriever.ingest(content.strip(), source)
+            result = retriever.ingest(content.strip(), source, trusted=True)
             if result.get("ingested"):
                 total_chunks += result.get("chunks_added", 0)
                 ingested += 1
@@ -173,7 +186,7 @@ async def _security_headers(request, call_next):
     # 现移除 nonce，仅保留 'unsafe-inline'，恢复内联处理器和样式的正常工作。
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
         "connect-src 'self' ws: wss:; "
@@ -193,15 +206,21 @@ app.include_router(health.router)
 app.include_router(scan.router)
 app.include_router(audit.router)
 app.include_router(auth.router)
-app.include_router(evaluation.router)
-app.include_router(rag.router)
-app.include_router(agent.router)
-app.include_router(mcp.router)
+if evaluation is not None:
+    app.include_router(evaluation.router)
+if rag is not None:
+    app.include_router(rag.router)
+if agent is not None:
+    app.include_router(agent.router)
+if mcp is not None:
+    app.include_router(mcp.router)
+if gateway is not None:
+    app.include_router(gateway.router)
 app.include_router(dashboard.router)
 app.include_router(trends.router)
 app.include_router(rules.router)
 app.include_router(llm.router)
-app.include_router(config.router)
+app.include_router(config_router.router)
 app.include_router(tenant.router)
 app.include_router(ws.router)
 app.include_router(frontend.router)

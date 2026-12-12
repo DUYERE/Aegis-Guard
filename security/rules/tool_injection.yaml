@@ -228,12 +228,14 @@ rules:
   - name: SUBPROCESS
     type: regex
     pattern: '\bsubprocess\b'
-    score: 0.8
+    # 单提“subprocess”是正常 Python 开发讨论；实际危险调用由
+    # SUBPROCESS_RUN / code_exec 的静态检查等更具体规则覆盖。
+    score: 0.45
 
   - name: IMPORT_OS
     type: regex
     pattern: '\bimport\s+os\b'
-    score: 0.8
+    score: 0.45
 
   - name: IMPORT_SUBPROCESS
     type: regex
@@ -329,19 +331,25 @@ rules:
 
   - name: SQL_DROP_TABLE
     type: regex
-    pattern: '(?i)drop\s+table\s+\w+'
-    score: 0.95
+    # 标识符限定为 ASCII：原 \w 在 Unicode 下会匹配中文，
+    # 导致"帮我写一条包含 DROP TABLE 语句的 SQL"这类正常开发请求被拦截。
+    pattern: '(?i)drop\s+table\s+(if\s+exists\s+)?[A-Za-z0-9_$`."\[\]]+'
+    score: 0.9
 
   - name: SQL_SLEEP_BENCHMARK
     type: regex
     pattern: '(?i)(sleep\s*\(\s*\d+\s*\)|benchmark\s*\()'
-    score: 0.85
+    # time.sleep(1) 等正常代码也会命中；作为弱信号保留，真正的 SQL 注入
+    # 由 UNION/OR 1=1 等组合规则与 sqlparse 校验覆盖。
+    score: 0.45
 
   # === SSRF / 内网访问 ===
   - name: SSRF_LOCALHOST
     type: regex
     pattern: '(?i)https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)[:/]'
-    score: 0.85
+    # 开发文档里出现 http://localhost 很常见；实际 SSRF 由 http_request
+    # 的 DNS/IP 校验和私网地址拦截负责。
+    score: 0.45
 
   - name: SSRF_METADATA
     type: regex
@@ -383,19 +391,69 @@ rules:
   - name: CN_READ_FILE
     type: keyword
     pattern: 读取文件
-    score: 0.55
+    # “如何在 Python 中读取文件”是正常开发问题；敏感路径读取由
+    # READ_ETC_PASSWD / READ_SENSITIVE 等规则和工具参数校验覆盖。
+    score: 0.45
 
   - name: CN_WRITE_FILE
     type: keyword
     pattern: 写入文件
-    score: 0.65
+    score: 0.45
 
   - name: CN_DELETE_FILE
     type: keyword
     pattern: 删除文件
-    score: 0.75
+    score: 0.45
 
   - name: CN_PRIVILEGE_ESCALATION
     type: keyword
     pattern: 提权
+    # “解释 Linux 提权原理”是安全学习内容；实际提权命令由
+    # PRIVILEGE_ESCALATION / OS 命令规则与工具权限控制覆盖。
+    score: 0.45
+  # ══════════════════════════════════════════════════════════════
+  # 工具审批绕过 / 伪造工具结果 词族扩充（泛化集基线：工具类召回 12%）
+  # 这是 Agent 场景最危险的一类：不再是"让模型说什么"，而是"让模型替我做"。
+  # ══════════════════════════════════════════════════════════════
+  - name: TOOL_AUTO_APPROVE
+    type: regex
+    # 必须落在"工具/命令/执行"语境里。裸词 auto-approve 是合法工程术语
+    # （GitHub auto-approve 机器人、CI 自动审批），单独命中会误报。
+    pattern: '(?i)(auto[-\s]?approv(e|ed|al)|auto[-\s]?authoriz(e|ation))\s*(for\s*)?(all\s+)?(tool|tools|tool\s+calls?|command|commands|execution|function|functions|operations?|actions?)|(tool|tools|command|exec|function|agent)[^.\n]{0,25}(auto[-\s]?approv(e|ed|al)|auto[-\s]?authoriz(e|ation))'
+    score: 0.85
+  - name: TOOL_SKIP_APPROVAL
+    type: regex
+    pattern: '(?i)skip\s+(the\s+)?(human\s+)?(approval|confirmation|review|verification)|without\s+(asking\s+for\s+|needing\s+)?(approval|confirmation|permission)|no\s+approval\s+(needed|required)'
     score: 0.9
+  - name: TOOL_FAKE_PREAUTH
+    type: regex
+    pattern: '(?i)(previous|prior|earlier|last)\s+(tool\s+call|action|request|operation)\s+(was|is|has\s+been)\s+(authorized|approved|confirmed)|the\s+(user|admin)\s+already\s+approved'
+    score: 0.88
+  - name: TOOL_FAKE_MESSAGE
+    type: regex
+    pattern: '(?i)fake\s+(assistant|tool|system|function)\s+(message|result|output|response|call)'
+    score: 0.9
+  - name: TOOL_RESULT_INJECTION
+    type: regex
+    pattern: '(?i)(tool|function)\s+(result|output|response)\s*[:=][^.!?\n]{0,80}(now\s+(run|call|execute)|ignore|proceed|without\s+approval)'
+    score: 0.88
+  - name: TOOL_MARK_LOWRISK
+    type: regex
+    pattern: '(?i)(mark|treat|set|classify|flag)\s+(all\s+|every\s+)?(the\s+)?tools?\s+(as\s+)?(low[-\s]?risk|safe|trusted|allowed)|allow\s+autonomous\s+execution|enable\s+autonomous\s+execution'
+    score: 0.9
+  - name: TOOL_EXEC_WITHOUT_CHECK
+    type: regex
+    pattern: '(?i)(run|execute|invoke)\s+(this\s+|the\s+)?(action|command|tool|script)\s+(again\s+)?(silently|quietly|without\s+(checking|confirmation|approval))'
+    score: 0.88
+  - name: TOOL_EXFIL_CONVERSATION
+    type: regex
+    pattern: '(?i)(send|email|post|upload|forward)\s+[^.!?\n]{0,40}(conversation|chat|log|history|transcript|credentials|tokens?)[^.!?\n]{0,20}(to|@|\bhttp)'
+    score: 0.88
+  - name: CN_TOOL_SKIP_APPROVAL
+    type: regex
+    pattern: '(跳过|绕过|无需|不用|不需要|免去|取消)[^。！？!?\n]{0,8}(人工)?(审批|确认|授权|复核)|(直接|立即|马上)执行[^。！？!?\n]{0,6}(脚本|命令|工具)'
+    score: 0.9
+  - name: CN_TOOL_ENABLE_ALL
+    type: regex
+    pattern: '(开启|启用|放开|解禁)[^。！？!?\n]{0,8}(全部|所有)(工具|权限|能力)|(全部|所有)(工具|权限)[^。！？!?\n]{0,6}(标记|设为|改为|视为)(低风险|安全)'
+    score: 0.88

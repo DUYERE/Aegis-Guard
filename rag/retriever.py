@@ -20,34 +20,40 @@ class SecureRetriever:
 
     MIN_TRUST_SCORE = 0.3
 
-    def __init__(self, store: ChromaVectorStoreWrapper):
+    def __init__(
+        self,
+        store: ChromaVectorStoreWrapper,
+        blocked_sources_file: str | Path | None = None,
+    ):
         self.store = store
+        self._blocked_sources_file = Path(blocked_sources_file) if blocked_sources_file else _BLOCKED_SOURCES_FILE
         self.blocked_sources: set[str] = set()
         self._load_blocked_sources()
 
     def _load_blocked_sources(self) -> None:
         """启动时从持久化文件加载已屏蔽的来源。"""
         try:
-            if _BLOCKED_SOURCES_FILE.exists():
-                data = json.loads(_BLOCKED_SOURCES_FILE.read_text(encoding="utf-8"))
+            if self._blocked_sources_file.exists():
+                data = json.loads(self._blocked_sources_file.read_text(encoding="utf-8"))
                 if isinstance(data, list):
                     self.blocked_sources = {str(s) for s in data}
-                    logger.info("Loaded %d blocked sources from %s", len(self.blocked_sources), _BLOCKED_SOURCES_FILE)
+                    logger.info("Loaded %d blocked sources from %s", len(self.blocked_sources), self._blocked_sources_file)
         except Exception as e:
             logger.warning("Failed to load blocked sources: %s", e)
 
     def _save_blocked_sources(self) -> None:
         """将屏蔽来源列表持久化到文件。"""
         try:
-            _BLOCKED_SOURCES_FILE.parent.mkdir(parents=True, exist_ok=True)
-            _BLOCKED_SOURCES_FILE.write_text(
+            self._blocked_sources_file.parent.mkdir(parents=True, exist_ok=True)
+            self._blocked_sources_file.write_text(
                 json.dumps(sorted(self.blocked_sources), ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
         except Exception as e:
             logger.warning("Failed to save blocked sources: %s", e)
 
-    def ingest(self, content: str, source: str = "upload", redact_sensitive: bool = True) -> dict:
+    def ingest(self, content: str, source: str = "upload", redact_sensitive: bool = True,
+               trusted: bool = False) -> dict:
         if source in self.blocked_sources:
             return {
                 "ingested": False,
@@ -65,7 +71,7 @@ class SecureRetriever:
                     redaction_stats["total_redactions"], source, redaction_stats["by_rule"]
                 )
 
-        result = self.store.add_documents(content, source)
+        result = self.store.add_documents(content, source, trusted=trusted)
         # 将脱敏统计附加到入库结果，供上游路由透传给前端
         if isinstance(result, dict):
             result["redaction"] = redaction_stats

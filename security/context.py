@@ -22,5 +22,6 @@ class SecurityContext:
     judge: Optional[JudgeResult] = None
     risk: Optional[RiskReport] = None
     policy: Optional[PolicyDecision] = None
+    llm_enabled: bool = False
 
     latency_ms: float = 0.0

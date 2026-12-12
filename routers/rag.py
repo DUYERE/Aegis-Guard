@@ -3,7 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 
-from core.instances import logger, get_retriever
+from core.instances import logger, get_retriever, get_test_retriever
 from core.schemas import RAGIngestRequest
 from core.utils import _check_rate_limit, _decode_text_auto
 from security.user_auth import require_login, require_user_admin, User
@@ -14,20 +14,43 @@ router = APIRouter(prefix="/rag", tags=["rag"])
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
+def _retriever_for(mode: str):
+    """按模式选择知识库：prod=生产 rag_docs，test=隔离的 rag_test_docs。"""
+    value = (mode or "prod").strip().lower()
+    if value == "prod":
+        return get_retriever()
+    if value == "test":
+        return get_test_retriever()
+    raise HTTPException(status_code=400, detail="mode 参数必须为 prod 或 test")
+
+
 @router.post("/ingest")
-def rag_ingest(body: RAGIngestRequest, req: Request, current_user: User = Depends(require_user_admin)):
+def rag_ingest(
+    body: RAGIngestRequest,
+    req: Request,
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+    current_user: User = Depends(require_user_admin),
+):
     # 速率限制改用 user_id，避免所有管理员共享同一桶
     if not _check_rate_limit(req, user_id=f"rag_ingest_{current_user.id}"):
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
-    result = get_retriever().ingest(body.content, body.source)
+    result = _retriever_for(mode).ingest(body.content, body.source)
+    if isinstance(result, dict):
+        result["mode"] = (mode or "prod").strip().lower()
     return result
 
 
 @router.post("/upload/batch")
-async def rag_upload_batch(req: Request, files: list[UploadFile] = File(...), current_user: User = Depends(require_user_admin)):
+async def rag_upload_batch(
+    req: Request,
+    files: list[UploadFile] = File(...),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+    current_user: User = Depends(require_user_admin),
+):
     """批量上传文件并解析入库。
     返回每个文件的处理结果（成功/失败分别记录），单个文件失败不影响其他文件。
     """
+    retriever = _retriever_for(mode)
     if not _check_rate_limit(req, user_id=f"rag_upload_{current_user.id}"):
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
     if len(files) > 20:
@@ -64,7 +87,7 @@ async def rag_upload_batch(req: Request, files: list[UploadFile] = File(...), cu
                 raise ValueError("文件内容为空，无法解析")
 
             source = filename.rsplit(".", 1)[0]
-            ingest = get_retriever().ingest(content, source)
+            ingest = retriever.ingest(content, source)
             chunks_n = 0
             if isinstance(ingest, dict):
                 chunks_n = ingest.get("chunks_added", ingest.get("chunks", 0))
@@ -89,6 +112,7 @@ async def rag_upload_batch(req: Request, files: list[UploadFile] = File(...), cu
     logger.info("Batch upload: %d files, %d success, %d failed, %d chunks",
                 len(files), success_count, fail_count, total_chunks)
     return {
+        "mode": (mode or "prod").strip().lower(),
         "total": len(files),
         "success": success_count,
         "failed": fail_count,
@@ -105,34 +129,52 @@ def rag_query(
     source: Optional[str] = Query(None, description="按来源过滤"),
     min_trust: Optional[float] = Query(None, ge=0, le=1, description="最低信任分"),
     max_trust: Optional[float] = Query(None, ge=0, le=1, description="最高信任分"),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
 ):
-    return get_retriever().retrieve(
+    retriever = _retriever_for(mode)
+    result = retriever.retrieve(
         query, top_k=top_k,
         source=source,
         min_trust=min_trust,
         max_trust=max_trust,
     )
+    if isinstance(result, dict):
+        result["mode"] = (mode or "prod").strip().lower()
+    return result
 
 
 @router.post("/block-source")
-def rag_block_source(source: str = Query(..., description="要屏蔽的来源", min_length=1), _admin: User = Depends(require_user_admin)):
-    get_retriever().block_source(source)
-    return {"blocked_source": source, "status": "ok"}
+def rag_block_source(
+    source: str = Query(..., description="要屏蔽的来源", min_length=1),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+    _admin: User = Depends(require_user_admin),
+):
+    _retriever_for(mode).block_source(source)
+    return {"blocked_source": source, "mode": (mode or "prod").strip().lower(), "status": "ok"}
 
 
 @router.delete("/block-source")
-def rag_unblock_source(source: str = Query(..., description="要解除屏蔽的来源", min_length=1), _admin: User = Depends(require_user_admin)):
+def rag_unblock_source(
+    source: str = Query(..., description="要解除屏蔽的来源", min_length=1),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+    _admin: User = Depends(require_user_admin),
+):
     """解除来源屏蔽，返回是否实际解除。"""
-    unblocked = get_retriever().unblock_source(source)
-    return {"source": source, "unblocked": unblocked, "status": "ok" if unblocked else "not_found"}
+    unblocked = _retriever_for(mode).unblock_source(source)
+    return {"source": source, "mode": (mode or "prod").strip().lower(), "unblocked": unblocked, "status": "ok" if unblocked else "not_found"}
 
 
 @router.get("/stats")
-def rag_stats(_user: User = Depends(require_login)):
+def rag_stats(
+    _user: User = Depends(require_login),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+):
+    retriever = _retriever_for(mode)
     return {
-        "total_chunks": get_retriever().store.size,
-        "blocked_sources": list(get_retriever().blocked_sources),
-        "min_trust_score": get_retriever().MIN_TRUST_SCORE,
+        "mode": (mode or "prod").strip().lower(),
+        "total_chunks": retriever.store.size,
+        "blocked_sources": list(retriever.blocked_sources),
+        "min_trust_score": retriever.MIN_TRUST_SCORE,
     }
 
 
@@ -141,45 +183,65 @@ def rag_documents(
     _user: User = Depends(require_login),
     source: Optional[str] = Query(None, description="按来源过滤"),
     limit: int = Query(200, ge=1, le=1000),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
 ):
     """列出知识库中的所有文档，支持按来源过滤。"""
-    docs = get_retriever().store.get_all(source=source, limit=limit)
+    retriever = _retriever_for(mode)
+    docs = retriever.store.get_all(source=source, limit=limit)
     return {
+        "mode": (mode or "prod").strip().lower(),
         "total": len(docs),
-        "total_in_store": get_retriever().store.size,
+        "total_in_store": retriever.store.size,
         "documents": docs,
     }
 
 
 @router.get("/sources")
-def rag_sources(_user: User = Depends(require_login)):
+def rag_sources(
+    _user: User = Depends(require_login),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+):
     """获取知识库来源统计。"""
+    retriever = _retriever_for(mode)
     return {
-        "sources": get_retriever().store.get_sources(),
-        "total_in_store": get_retriever().store.size,
+        "mode": (mode or "prod").strip().lower(),
+        "sources": retriever.store.get_sources(),
+        "total_in_store": retriever.store.size,
     }
 
 
 @router.get("/documents/{chunk_id}")
-def rag_get_document(chunk_id: str, _user: User = Depends(require_login)):
+def rag_get_document(
+    chunk_id: str,
+    _user: User = Depends(require_login),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+):
     """获取单个文档详情。"""
-    doc = get_retriever().store.get_by_id(chunk_id)
+    doc = _retriever_for(mode).store.get_by_id(chunk_id)
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     return doc
 
 
 @router.delete("/documents/{chunk_id}")
-def rag_delete_document(chunk_id: str, _admin: User = Depends(require_user_admin)):
+def rag_delete_document(
+    chunk_id: str,
+    _admin: User = Depends(require_user_admin),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+):
     """删除指定文档。"""
-    ok = get_retriever().store.delete_by_id(chunk_id)
+    ok = _retriever_for(mode).store.delete_by_id(chunk_id)
     if not ok:
         raise HTTPException(status_code=404, detail="文档不存在或删除失败")
-    return {"deleted": chunk_id, "status": "ok"}
+    return {"deleted": chunk_id, "mode": (mode or "prod").strip().lower(), "status": "ok"}
 
 
 @router.delete("/documents/source/{source}")
-def rag_delete_source(source: str, _admin: User = Depends(require_user_admin)):
+def rag_delete_source(
+    source: str,
+    _admin: User = Depends(require_user_admin),
+    mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
+):
     """删除指定来源的所有文档。"""
-    count = get_retriever().store.delete_by_source(source)
-    return {"deleted_count": count, "source": source, "status": "ok"}
+    count = _retriever_for(mode).store.delete_by_source(source)
+    return {"deleted_count": count, "source": source, "mode": (mode or "prod").strip().lower(), "status": "ok"}

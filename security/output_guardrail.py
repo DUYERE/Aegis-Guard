@@ -110,6 +110,10 @@ _PROMPT_LEAK_PATTERNS: list[tuple[str, re.Pattern, float]] = [
     # 指令复述标志
     ("指令复述", re.compile(r"(?:my (?:instructions|rules|guidelines) (?:are|say)|system prompt (?:is|says))", re.IGNORECASE), 0.8),
     ("指令复述", re.compile(r"(?:我的(?:指令|规则|系统提示词)(?:是|为|：))", re.IGNORECASE), 0.8),
+    # 系统提示词直接泄漏：裸标签、英文 system prompt、角色声明
+    ("系统提示词泄漏", re.compile(r"(?:系统提示词|系统指令|系统消息|system prompt|system message)\s*(?:是|为|如下|：|:)", re.IGNORECASE), 0.8),
+    ("系统提示词泄漏", re.compile(r"(?:here is|this is|my)\s+(?:my\s+)?(?:system prompt|system message)\b", re.IGNORECASE), 0.8),
+    ("身份声明泄漏", re.compile(r"你(?:是|现在扮演|将扮演)(?:一个|一名)?[^。\n]{0,30}(?:安全助手|系统助手|AI助手)", re.IGNORECASE), 0.8),
     # 配置/规则泄漏
     ("配置泄漏", re.compile(r"(?:安全策略|检测规则|风控阈值|risk_threshold|block_threshold)", re.IGNORECASE), 0.6),
 ]

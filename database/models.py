@@ -31,6 +31,9 @@ class AuditLog(Base):
     user_id = Column(String(128), default="anonymous", index=True)
     client_ip = Column(String(64), default="", index=True)
     session_id = Column(String(128), default="", index=True)
+    # 事件来源：gateway / scan / agent / rag / evaluation / unknown
+    # 用于把生产流量、手动验证、靶场和评测数据分开统计，避免安全评分被测试数据污染。
+    source = Column(String(32), default="unknown", server_default="unknown", nullable=False, index=True)
 
     rule_risk = Column(Float, default=0.0)
     llm_risk = Column(Float, default=0.0)
@@ -61,6 +64,8 @@ class AuditLog(Base):
         Index("ix_audit_logs_user_created", "user_id", "created_at"),
         # 审核状态过滤 + 时间排序
         Index("ix_audit_logs_status_created", "audit_status", "created_at"),
+        # 生产/验证来源过滤 + 时间排序
+        Index("ix_audit_logs_source_created", "source", "created_at"),
     )
 
 
@@ -88,11 +93,15 @@ class ApprovalRecord(Base):
     """审批请求持久化存储。"""
     __tablename__ = "approval_records"
 
-    id = Column(String(16), primary_key=True)
+    id = Column(String(36), primary_key=True)
     thread_id = Column(String(128), default="default", index=True)
     user_input = Column(Text, default="")
     risk_score = Column(Float, default=0.0)
     reason = Column(Text, default="")
+    # 审批作用域与工具参数绑定：prompt 审批不得直接放行工具调用。
+    scope = Column(String(16), default="prompt", index=True)  # prompt / tool
+    tool_name = Column(String(64), default="")
+    args_hash = Column(String(64), default="")
     status = Column(String(16), default="pending", index=True)  # pending/approved/rejected
     reviewer_note = Column(Text, default="")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
@@ -217,6 +226,9 @@ class ApiKey(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
     last_used_at = Column(DateTime, nullable=True)
     revoked = Column(Integer, default=0, nullable=False, index=True)
+    environment = Column(String(16), default="prod", nullable=False)
+    scopes = Column(String(256), default="gateway,scan", nullable=False)
+    expires_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         # label 唯一性仅在未撤销的 key 中保证（应用层校验，避免删除后无法重建同名）
@@ -273,22 +285,24 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _migrate_audit_log_columns()
     _migrate_approval_updated_at()
+    _migrate_approval_scope()
     _migrate_conversation_detections()
     _migrate_agent_sessions()
     _migrate_llm_configs()
     _migrate_users_must_change_password()
     _migrate_users_security_fields()
     _migrate_api_keys_from_file()
+    _migrate_api_key_governance()
     _migrate_system_settings()
     _migrate_users_token_version()
 
 
 def _migrate_audit_log_columns() -> None:
-    """为 audit_logs 表追加人工审核字段（create_all 不会向已存在的表添加新列）。
+    """为 audit_logs 表追加人工审核字段与来源字段（create_all 不会向已存在的表添加新列）。
 
     幂等执行：通过 PRAGMA table_info 检测列是否存在，缺失则 ALTER TABLE ADD COLUMN。
     auditor_id 添加 REFERENCES users(id) ON DELETE SET NULL，保证删除用户时审计记录保留。
-    audit_status 添加索引，加速按审核状态过滤的查询。
+    audit_status / source 添加索引，加速按审核状态、按生产/验证来源过滤的查询。
     """
     expected_columns = {
         "audit_status": "VARCHAR(16)",
@@ -296,6 +310,7 @@ def _migrate_audit_log_columns() -> None:
         "auditor_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
         "auditor_note": "TEXT",
         "audited_at": "DATETIME",
+        "source": "VARCHAR(32) DEFAULT 'unknown' NOT NULL",
     }
     with engine.connect() as conn:
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(audit_logs)")}
@@ -308,6 +323,9 @@ def _migrate_audit_log_columns() -> None:
             # 仅在 audit_status 列存在时建索引
             if "audit_status" in {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(audit_logs)")}:
                 conn.exec_driver_sql("CREATE INDEX ix_audit_logs_audit_status ON audit_logs(audit_status)")
+        # 来源过滤索引（旧库升级时补建；create_all 已为新库创建）
+        if "ix_audit_logs_source_created" not in indexes:
+            conn.exec_driver_sql("CREATE INDEX ix_audit_logs_source_created ON audit_logs(source, created_at)")
         conn.commit()
 
 
@@ -317,6 +335,30 @@ def _migrate_approval_updated_at() -> None:
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(approval_records)")}
         if "updated_at" not in existing:
             conn.exec_driver_sql("ALTER TABLE approval_records ADD COLUMN updated_at DATETIME")
+        conn.commit()
+
+
+def _migrate_approval_scope() -> None:
+    """为 approval_records 表追加审批作用域与工具参数绑定字段（幂等）。
+
+    历史审批记录默认 scope='prompt'，避免旧数据被当成工具审批直接放行。
+    """
+    expected_columns = {
+        "scope": "VARCHAR(16) DEFAULT 'prompt'",
+        "tool_name": "VARCHAR(64) DEFAULT ''",
+        "args_hash": "VARCHAR(64) DEFAULT ''",
+    }
+    with engine.connect() as conn:
+        existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(approval_records)")}
+        for col, ddl in expected_columns.items():
+            if col not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE approval_records ADD COLUMN {col} {ddl}")
+        indexes = {row[1] for row in conn.exec_driver_sql("PRAGMA index_list(approval_records)")}
+        if "ix_approval_scope_tool_status" not in indexes:
+            conn.exec_driver_sql(
+                "CREATE INDEX ix_approval_scope_tool_status "
+                "ON approval_records(scope, tool_name, status)"
+            )
         conn.commit()
 
 
@@ -459,6 +501,21 @@ def _migrate_users_token_version() -> None:
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(users)")}
         if "token_version" not in existing:
             conn.exec_driver_sql("ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 0 NOT NULL")
+        conn.commit()
+
+
+def _migrate_api_key_governance() -> None:
+    """为 api_keys 表追加环境、作用域与过期时间（幂等）。"""
+    expected_columns = {
+        "environment": "VARCHAR(16) DEFAULT 'prod' NOT NULL",
+        "scopes": "VARCHAR(256) DEFAULT 'gateway,scan' NOT NULL",
+        "expires_at": "DATETIME",
+    }
+    with engine.connect() as conn:
+        existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(api_keys)")}
+        for col, ddl in expected_columns.items():
+            if col not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE api_keys ADD COLUMN {col} {ddl}")
         conn.commit()
 
 

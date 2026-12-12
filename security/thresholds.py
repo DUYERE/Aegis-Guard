@@ -11,17 +11,19 @@ from core.config_store import get_setting
 def block_threshold(default: float = 0.8) -> float:
     """统一拦截阈值。
 
-    优先级：RISK_BLOCK_THRESHOLD > POLICY_BLOCK_THRESHOLD > default。
-    向后兼容同时支持两种 key。
+    优先级：POLICY_BLOCK_THRESHOLD > RISK_BLOCK_THRESHOLD > default。
+    POLICY_BLOCK_THRESHOLD 是 UI「策略拦截阈值」的正式配置键；RISK_BLOCK_THRESHOLD
+    仅保留给旧部署兼容。此前先读 RISK_BLOCK_THRESHOLD（schema 默认 "0.8"），
+    导致 POLICY_BLOCK_THRESHOLD 永远被非空默认值遮蔽。
     """
     try:
-        val = get_setting("RISK_BLOCK_THRESHOLD", env_var="RISK_BLOCK_THRESHOLD")
+        val = get_setting("POLICY_BLOCK_THRESHOLD", env_var="POLICY_BLOCK_THRESHOLD")
         if val:
             return float(val)
     except (TypeError, ValueError):
         pass
     try:
-        val = get_setting("POLICY_BLOCK_THRESHOLD", env_var="POLICY_BLOCK_THRESHOLD")
+        val = get_setting("RISK_BLOCK_THRESHOLD", env_var="RISK_BLOCK_THRESHOLD")
         if val:
             return float(val)
     except (TypeError, ValueError):

@@ -34,7 +34,7 @@ def list_rules(_user: User = Depends(require_login)):
                     "detector": detector_name,
                     "name": rule.name,
                     "type": rule.type,
-                    "pattern": str(pattern)[:200],
+                    "pattern": str(pattern),
                     "score": rule.score,
                 })
         except Exception as e:

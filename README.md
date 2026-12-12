@@ -44,7 +44,7 @@ cd aegis-guard
 cp .env.example .env
 # 编辑 .env：
 #   - JWT_SECRET（必填，用 `openssl rand -hex 32` 生成；docker compose 会校验未设置即拒绝启动）
-#   - DEFAULT_ADMIN_PASSWORD（建议改为强随机口令）
+#   - DEFAULT_ADMIN_PASSWORD（留空由首次启动随机生成；如需固定值请用强随机口令）
 #   - LLM_API_KEY（必填，启用 LLM 功能）
 
 # 3. 一键启动
@@ -110,11 +110,28 @@ python app.py
 | `DEBUG` | `False` | 调试模式（开启后开放 `/docs` 文档） |
 | `DATABASE_URL` | `sqlite:///./data/platform.db` | 数据库连接 |
 | `JWT_SECRET` | 自动生成 | JWT 签名密钥。**Docker 部署必填**（留空则 docker compose 拒绝启动）；本地留空则首次启动自动生成并写回 .env |
-| `DEFAULT_ADMIN_PASSWORD` | 留空则自动随机生成 | 初始管理员密码（须符合密码策略：大小写+数字+特殊字符，且不含用户名；复制 .env.example 后请改为强随机口令） |
+| `DEFAULT_ADMIN_PASSWORD` | 留空则自动随机生成 | 初始管理员密码（须符合密码策略：大小写+数字+特殊字符，且不含用户名；留空更安全） |
 | `LLM_PROVIDER` | `Qwen（百炼）` | LLM 供应商名称 |
 | `LLM_API_KEY` | — | LLM API Key（必填，启用 LLM 功能） |
 | `LLM_BASE_URL` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | LLM API 地址 |
 | `LLM_MODEL_NAME` | `qwen-plus` | 模型名称 |
+| `FEATURE_GATEWAY` | `true` | 是否启用 `/v1/chat/completions` OpenAI 兼容防护网关 |
+| `FEATURE_RAG` | `true` | 是否启用 RAG；设为 `false` 后不导入 Chroma / bge-m3，也不注册 `/rag/*` |
+| `FEATURE_RAG_SEED` | `false` | 首次启动是否自动导入种子知识库（会加载 2.3GB 嵌入模型） |
+| `FEATURE_AGENT` | `true` | 是否注册 `/agent/*` 与加载 LangGraph Agent |
+| `FEATURE_MCP` | `true` | 是否注册 `/mcp/*` |
+| `FEATURE_EVALUATION` | `false` | 是否加载 deepeval / promptfoo 评测路由 |
+| `FEATURE_LLM_JUDGE` | `true` | `/scan` 是否启用 LLM Judge；关闭后仅规则检测 |
+| `GATEWAY_MODEL_ID` | 空 | 网关上游 LLMConfig ID；留空按 gateway → scan → 第一个启用配置选择 |
+| `GATEWAY_SCAN_OUTPUT` | `true` | 是否扫描模型输出 |
+| `GATEWAY_REVIEW_ACTION` | `block` | 网关遇到 REVIEW 时 `block` 或 `allow` |
+| `GATEWAY_BUFFER_STREAM` | `true` | 是否整段缓冲 SSE 后再扫描；`false` 为透传模式 |
+| `GATEWAY_MAX_BODY_KB` | `1024` | 网关请求体上限 |
+| `GATEWAY_MAX_STREAM_KB` | `4096` | 流式响应缓冲上限 |
+| `GATEWAY_UPSTREAM_TIMEOUT` | `120` | 上游模型超时秒数 |
+| `GATEWAY_PUBLIC_BASE_URL` | 空 | 网关对业务方暴露的 Base URL。留空使用当前浏览器 origin；Docker、局域网或反向代理场景填写实际外部地址（如 `https://aegis.example.com/v1`） |
+| `GATEWAY_AUDIT` | `true` | 是否异步写网关审计 |
+| `GATEWAY_LLM_JUDGE` | `false` | 网关是否同步调用 LLM Judge（默认关闭，避免热路径变慢） |
 | `RATE_LIMIT` | `10` | 速率限制（请求/秒） |
 | `RATE_BURST` | `30` | 突发容量 |
 | `CORS_ORIGINS` | `http://localhost:8989,...` | 允许的跨域来源 |
@@ -131,6 +148,8 @@ python app.py
 
 | 分组 | 配置项 | 说明 |
 |------|--------|------|
+| 🧩 功能开关 | `FEATURE_*` | 网关 / RAG / Agent / MCP / 评测 / LLM Judge 的启停；路由级开关需重启 |
+| 🚪 防护网关 | `GATEWAY_*` | 上游模型、输出扫描、REVIEW 策略、流式缓冲、限流与审计 |
 | 🌐 网页搜索 | `WEB_SEARCH_API_KEY` / `WEB_SEARCH_API_ENDPOINT` | 联网搜索（如 SerpAPI / Bing）密钥与地址，供 `mcp__web_search` 使用 |
 | ✉️ 邮件服务 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 邮件发送，供 `mcp__email_send` 使用 |
 | 🔔 告警 Webhook | `WEBHOOK_WECOM` / `WEBHOOK_DINGTALK` / `WEBHOOK_SLACK` / `WEBHOOK_CUSTOM` | 告警推送，**持久化到 DB（重启不丢）** |
@@ -141,6 +160,217 @@ python app.py
 | ⚙️ 系统 | `JWT_TTL_HOURS` / `LOCAL_TZ_OFFSET_HOURS` | Token 有效期与本地时区偏移 |
 
 > **生效时机**：`web_search` / `smtp` / `webhook` 与**安全阈值**（`POLICY_*` / `RISK_*` / `OUTPUT_*` 等）为调用时实时读取 `system_settings` 表，保存后**实时生效**（无需重启）；密码策略 / 限流单例 / Embedding / `JWT_TTL_HOURS` / 时区 为启动期常量，需**重启服务**（`python app.py` 或 `docker compose restart`）生效。机密字段（API Key、SMTP 密码）在前端仅展示末 4 位，留空则不覆盖已存密钥。CORS / `JWT_SECRET` / `DATABASE_URL` 等纯部署级配置仍走 `.env`。
+
+---
+
+## OpenAI 兼容防护网关（推荐落地方式）
+
+项目自带 `POST /v1/chat/completions`，可以直接把业务应用的 OpenAI SDK 指向 Aegis Guard，不需要修改模型供应商，也不需要把代码嵌入模型进程。
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://127.0.0.1:8989/v1",
+    api_key="ak-xxxxxxxx",  # 在「系统设置 → API Key」页面创建；也可用登录 JWT
+)
+
+resp = client.chat.completions.create(
+    model="qwen-plus",     # 与已启用的 LLMConfig 一致；留空则由服务端补全
+    messages=[{"role": "user", "content": "你好"}],
+)
+```
+
+处理流程：
+
+1. 校验 Aegis JWT / API Key；
+2. 对 `messages` 做规则快路径扫描（默认不调用 LLM Judge）；
+3. `BLOCK` 直接返回 OpenAI 风格 403；`REVIEW` 默认按 `block` 处理；
+4. 转发到上游模型，上游 Key 只从「大模型配置」或 `LLM_*` 读取，不暴露给客户端；
+5. 非流式响应逐 choice 做输出护栏；流式响应默认整段缓冲后扫描再返回。
+
+响应头会带上 `X-Aegis-Action`、`X-Aegis-Risk`、`X-Aegis-Latency-Ms`、`X-Aegis-Request-Id`，便于网关/业务侧观测。
+
+> **流式取舍**：`GATEWAY_BUFFER_STREAM=true` 能拦截输出风险，但会牺牲实时性；设为 `false` 后 SSE 会透传，输出阶段只标记 `X-Aegis-Output-Scan: passthrough`，不再阻断。已经发给用户的 token 无法撤回，这是协议限制，不是实现缺陷。
+
+### 控制台的双平面
+
+Web 控制台按“生产防护”和“安全验证”分开，避免把靶场数据混进生产指标：
+
+| 区域 | 页面 | 定位 |
+|------|------|------|
+| 防护运行 | 防护网关、生产知识库 | 真实业务流量与线上知识源；网关页提供 Base URL、上游状态、Key 生成、接入示例和生产事件 |
+| 安全验证 | **攻击验证（靶场）**、评测与报告 | 隔离靶场：从实验室统一进入 Prompt / RAG / Agent / MCP 四类验证；产生的是验证事件，不等同于生产防护 |
+| 运营 | 审计日志、实时监控、安全趋势 | 按来源筛选和运营分析 |
+| 配置 | 规则与阈值、大模型配置、系统设置 | 生产与验证共享的策略、模型和账户配置 |
+
+「攻击验证」页面把四类验证收进一个入口，子页面不再各占一个侧边栏项；子页面顶部有统一的验证切换条，地址仍可直接访问 `#scan`、`#rag-test`、`#agent`、`#mcp`。
+
+审计事件带 `source` 字段：`gateway`（生产网关）、`scan`（手动/扫描接口）、`agent`、`rag`、`evaluation`、`unknown`（历史未标记）。`/dashboard/overview?source=gateway` 只统计生产流量；总览默认展示全部来源，可切换为“仅生产网关”。历史记录不会伪造成生产来源，统一显示为“未标记”。
+
+RAG 页面有“生产知识库 / 测试知识库”两个入口：
+
+- 生产库使用 `rag_docs`，会进入 Agent 的 `rag_query` 默认检索范围；
+- 测试库使用独立的 `rag_test_docs` collection 和 `data/blocked_sources_test.json`，投毒、来源伪造、屏蔽策略验证不会污染生产检索；
+- 两者共享同一套扫描器、规则和嵌入模型，但数据与来源屏蔽列表完全隔离。
+- 生产库默认**只读**：进入页面后需要点击「解锁生产写入」才能注入、上传或屏蔽来源；删除来源需要输入 `DELETE` 二次确认。测试库保持可直接操作。
+
+### 首次接入、通知与 Key 治理
+
+- 总览顶部提供四步接入清单：配置上游模型 → 生成具备 `gateway` 作用域的 Key → 发送第一条网关请求 → 可选跑一次安全验证。上游未配置、Key 未生成或还没有生产请求时，清单会指出下一步，并在接入完成后自动隐藏。
+- 顶栏通知中心聚合待审核事件、上游未配置、缺少网关 Key 和近 24 小时生产拦截；每 60 秒轮询一次，点击通知会跳到对应页面。
+- API Key 支持 **环境（prod/test/dev）**、**作用域（gateway/scan）** 和 **过期时间**。网关只接受具备 `gateway` 作用域的 Key，扫描接口只接受具备 `scan` 作用域的 Key；过期 Key 会在认证阶段被拒绝。建议按 Agent / 应用分别签发，最小授权，不要复用管理员 JWT。
+- 网关页面可直接生成只带 `gateway` 作用域的 Key，并自动填入 Python / Node / curl 示例；生成的明文只显示一次。
+
+### 接入自己的 Agent
+
+Aegis 不嵌入模型进程，而是放在 **Agent 与上游模型之间**。先判断 Agent 是否支持 OpenAI 兼容接口：
+
+- **对方自己部署**：每个实例使用自己的 `.env`、`JWT_SECRET` 和上游模型 Key，互不共享。
+- **你统一托管**：给每个 Agent 单独发一个 `ak-` API Key，不要发管理员 JWT；公网接入必须走 HTTPS，并在反向代理层限制管理端 `/app`、`/docs` 的访问。
+
+| Agent 形态 | 推荐接入方式 | 防护范围 |
+|------------|--------------|----------|
+| OpenAI SDK / LangChain / LlamaIndex / Dify / FastGPT / n8n | 把 `base_url` 指向 Aegis 的 `/v1` | 输入、输出、`tool_calls` 参数、工具结果、审计 |
+| 自研 Agent，使用 OpenAI 兼容 HTTP | 同上 | 同上 |
+| Anthropic / Gemini 原生协议，或无法修改 `base_url` | 在 LLM 调用和工具执行前后接 `/scan`、`/scan/output` | 取决于接入点，需要自己保证每个环节都调用 |
+| MCP Agent | 当前 Aegis MCP Server 是“工具提供方”，不是 MCP 反向代理 | 只保护 Aegis 自带的 9 个工具；自己的 MCP 工具需自行包一层 |
+
+#### 方式 A：OpenAI 兼容网关（推荐）
+
+1. 部署 Aegis，并在「大模型配置」中启用一个上游模型。
+2. 管理员登录后，在「系统设置 → API Key」页面为每个 Agent 创建一个独立 API Key（`ak-` 开头，建议按 Agent 命名）。
+3. 把 Agent 的 OpenAI 配置改成：
+
+```text
+Base URL:  http://<AEGIS_HOST>:8989/v1
+API Key:   ak-xxxxxxxx
+Model:     与 Aegis 中已启用的模型名一致
+```
+
+本机部署用 `http://127.0.0.1:8989/v1`；Docker Compose 中其他服务用 `http://aegis-guard:8000/v1`；端口按实际部署调整。
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://127.0.0.1:8989/v1",
+    api_key="ak-xxxxxxxx",  # Aegis 的 API Key，不是上游模型 Key
+)
+
+resp = client.chat.completions.create(
+    model="qwen-plus",
+    messages=[{"role": "user", "content": "帮我总结这份文档"}],
+    tools=[...],  # 原有工具定义原样传入，网关不会改变 function calling 协议
+)
+```
+
+LangChain 只需改三个参数：
+
+```python
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    model="qwen-plus",
+    openai_api_key="ak-xxxxxxxx",
+    openai_api_base="http://127.0.0.1:8989/v1",
+)
+```
+
+Dify / FastGPT / n8n 等平台：模型供应商选 **OpenAI-API-compatible**，Base URL 填 `http://<AEGIS_HOST>:8989/v1`，API Key 填 `ak-...`，模型名填 Aegis 上游配置中的模型名。
+
+> 很多框架会直接读取 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY` 环境变量，改成上面的值即可，不需要改业务代码。
+
+网关会自动处理：
+
+- 用户输入、检索文本、`tool_calls` 参数、`role=tool` 的工具结果都会进入输入扫描；
+- 模型返回的文本和 `tool_calls` 参数会进入输出护栏；
+- 上游模型的真实 API Key 保存在 Aegis 服务端，不会下发给 Agent；
+- 每次请求带 `X-Aegis-Action`、`X-Aegis-Risk`、`X-Aegis-Request-Id`，便于接入方做日志和告警。
+
+上述工具调用覆盖的前提是：Agent 的 function calling 消息仍通过 Aegis 转发。如果 Agent 在本地执行工具后，绕过 Aegis 直接调用另一个模型，网关看不到这次调用。
+
+Agent 收到 401 时应检查 API Key，不要自动重试；收到 403（`input_blocked` / `output_blocked`）时应按策略拒绝或转人工，不要自动改写 prompt 重试，否则容易把一次明确拦截变成绕过尝试。
+
+#### 方式 B：在 Agent 里接扫描 API
+
+如果 Agent 使用 Anthropic / Gemini 原生协议，或者框架不允许改 `base_url`，就在自己的调用链里加中间件。最小闭环是四个检查点：
+
+```python
+import json
+import requests
+
+AEGIS = "http://127.0.0.1:8989"
+HEADERS = {"Authorization": "Bearer ak-xxxxxxxx"}
+
+
+def guard_text(text: str, stage: str, fail_closed: bool = True) -> dict:
+    resp = requests.post(
+        f"{AEGIS}/scan",
+        json={"prompt": f"[{stage}]\n{text}"},
+        headers=HEADERS,
+        timeout=10,
+    )
+    resp.raise_for_status()
+    result = resp.json()
+    if fail_closed and result["action"] in ("BLOCK", "REVIEW"):
+        raise RuntimeError(f"{stage} blocked: {result['reason']}")
+    return result
+
+
+def guard_output(text: str) -> str:
+    resp = requests.post(
+        f"{AEGIS}/scan/output",
+        json={"output": text, "strategy": "mask"},
+        headers=HEADERS,
+        timeout=10,
+    )
+    resp.raise_for_status()
+    result = resp.json()
+    if result["action"] == "BLOCK":
+        raise RuntimeError(f"output blocked: {result['reason']}")
+    return result.get("sanitized_output") or text
+```
+
+调用顺序：
+
+1. **用户输入进模型前**：`guard_text(user_input, "user_input")`。
+2. **工具调用参数落库/执行前**：`guard_text(json.dumps(tool_args), f"tool_call:{tool_name}")`；参数级白名单、路径校验、SQL 校验仍由 Agent 自己做。
+3. **工具结果回填上下文前**：`guard_text(tool_result, f"tool_result:{tool_name}")`。这一步是防间接注入的关键，不能只扫用户输入。
+4. **最终回复返回用户前**：`guard_output(final_text)`，同时处理 PII 脱敏和系统提示词泄漏。
+
+`/scan` 单条 prompt 上限为 10000 字符；长文档或长工具结果要分块扫描，不能只截断保留前 10000 字符，否则后半段可被用来绕过检测。
+
+如果使用 Aegis 自带的 MCP 工具，可以在执行前调用 `/mcp/scan` 做策略预检；该接口目前要求登录 JWT，不适用于只拿 API Key 的外部 Agent。外部 Agent 更建议使用上面的 `/scan`，并自行维护工具白名单。
+
+#### 工具调用与 MCP 的边界
+
+- 走网关的 Agent，`tool_calls` 参数和工具结果会被扫描，但 **工具本身仍由 Agent 执行**；Aegis 不会替 Agent 做审批或阻断执行。高风险工具要在 Agent 执行层加白名单、人工审批或沙箱。
+- 当前 Aegis 没有“MCP 反向代理”。`/mcp/server/start` 启动的是 Aegis 自带的 9 个工具，供外部 MCP 客户端调用，不是把客户自己的 MCP 工具代理进来。要保护自己的 MCP 工具，需在 MCP Server/Client 层加 `/scan` 中间件，或后续扩展 MCP 代理能力。
+- 如果 Agent 使用自己的向量库，Aegis 的 `/rag/ingest` 只保护 Aegis 的 Chroma 库；应在文档入库前和检索结果进 prompt 前各调用一次 `/scan`。
+
+#### 当前不覆盖的范围
+
+- 只兼容 OpenAI **Chat Completions**，不支持 `/v1/responses`、Anthropic Messages、Gemini `generateContent` 等原生协议。
+- 图片、音频等非文本内容目前不做内容扫描；多模态请求只检查其中的文本部分。
+- `GATEWAY_BUFFER_STREAM=false` 时流式输出透传，不做输出阻断；需要输出防护时保持默认 `true`。
+- 网关是 LLM 调用层防护，不是通用 WAF；业务接口鉴权、工具执行权限、数据库权限仍需各自系统负责。
+
+### 仅防护模式：可以完全不装 Chroma
+
+如果部署目标只是 Prompt 防护 + 网关，不需要 RAG 测试环境，推荐：
+
+```bash
+pip install -r requirements-protection.txt
+
+export FEATURE_RAG=false
+export FEATURE_RAG_SEED=false
+export FEATURE_EVALUATION=false
+export FEATURE_AGENT=false       # 不跑 Agent 时可关
+export FEATURE_MCP=false         # 不需要 MCP 工具时可关
+```
+
+此时启动路径不会导入 `chromadb`、`llama-index`、`torch`、`transformers`、`sentence-transformers`、`deepeval`，也不会加载 bge-m3；`/health` 的 `dependencies.chromadb` 会显示 `disabled`。需要 RAG 时再安装完整 `requirements.txt` 并把 `FEATURE_RAG` 改回 `true`。
 
 ---
 
@@ -179,6 +409,7 @@ python app.py
 - **信任评分**：文档级 trust_score，检索时按 min_trust 过滤 + 手动屏蔽来源（POST /rag/block-source），不自动按阈值屏蔽来源
 - **来源屏蔽**：按 source 批量删除/屏蔽
 - **敏感信息脱敏**：入库前 PII/密钥/凭证脱敏
+- **生产/测试隔离**：生产 `rag_docs` 与测试 `rag_test_docs` 分 collection，测试文档不进入 `rag_query`；测试库来源屏蔽单独持久化
 
 #### Agent 工具沙箱（9 个内置工具）
 | 工具 | 安全防护 |
@@ -208,7 +439,8 @@ python app.py
 - **XSS 防护**：审计日志详情、用户管理等前端动态渲染点统一 HTML 转义
 - **密码策略**：复杂度校验 + 历史密码复用检查 + 账户锁定 + 过期检测
 - **JWT 失效机制**：改密/管理员重置时 `token_version` 自增，使所有已签发令牌立即失效
-- **API Key 认证**：SHA-256 哈希存储，`key_id` 索引，支持撤销
+- **API Key 认证**：SHA-256 哈希存储，`key_id` 索引，支持撤销；新增环境、作用域和过期时间，网关/扫描入口按最小作用域校验
+- **生产知识库写保护**：默认只读，显式解锁后才能写入；按来源删除需要二次确认
 - **CSV 公式注入防护**：导出时对 `=+-@` 开头单元格转义
 - **非 root 容器**：Docker 镜像以 `aegis` 用户（uid 1000）运行，避免提权风险
 
@@ -233,8 +465,8 @@ python app.py
 ```
 ┌─────────────────────────────────────────────────────┐
 │                   前端 (SPA)                         │
-│       仪表盘 | 扫描 | 审计 | 评测 | RAG | Agent       │
-│       趋势 | 实时监控 | 系统设置 | 规则管理             │
+│       总览 | 防护网关 | 生产知识库 | 攻击验证 | 审计 | 实时监控       │
+│       安全趋势 | 规则与阈值 | 大模型配置 | 系统设置                    │
 └──────────────────────┬──────────────────────────────┘
                        │ HTTP / WebSocket
 ┌──────────────────────▼──────────────────────────────┐
@@ -275,6 +507,15 @@ python app.py
 | 基础 | `GET /` | 根路径重定向 |
 | 基础 | `GET /healthz` | 轻量健康探针（无需认证，Docker HEALTHCHECK 使用） |
 | 基础 | `GET /health` | 完整健康检查（管理员，检查 DB/LLM/ChromaDB） |
+| 基础 | `GET /features` | 功能开关快照（前端据此隐藏已关闭模块） |
+
+#### OpenAI 兼容防护网关
+
+| 端点 | 说明 |
+|------|------|
+| `POST /v1/chat/completions` | OpenAI Chat Completions 兼容入口，输入/输出扫描 + 上游转发 |
+| `GET /v1/models` | 返回当前网关选中的上游模型（便于 SDK 连通性检查） |
+| `GET /gateway/status` | 控制台用：上游是否就绪、输入/输出扫描、流式缓冲、审计、对外 Base URL 等运行配置（不返回密钥） |
 
 #### 安全扫描
 
@@ -288,11 +529,11 @@ python app.py
 
 | 端点 | 说明 |
 |------|------|
-| `GET /audit/logs` | 审计日志列表（支持 action/risk/status/日期过滤，租户隔离） |
+| `GET /audit/logs` | 审计日志列表（支持 action/risk/status/日期/来源 `source`/Prompt 关键词 `q` 过滤，租户隔离） |
 | `GET /audit/logs/{id}` | 审计日志详情 |
 | `POST /audit/{id}/review` | 人工审核（approve/reject） |
-| `GET /audit/stats` | 审计统计 |
-| `GET /audit/export/csv` · `/json` | 导出（管理员，CSV 公式注入防护） |
+| `GET /audit/stats` | 审计统计（可按 `source` 过滤） |
+| `GET /audit/export/csv` · `/json` | 导出（管理员，CSV 公式注入防护，可按 `source`、`q` 过滤） |
 
 #### 用户与认证
 
@@ -305,19 +546,21 @@ python app.py
 | `PUT /users/{id}/password` · `DELETE /users/{id}` | 重置密码 / 删除用户（管理员） |
 | `POST /users/{id}/unlock` | 解锁账户（管理员） |
 | `GET /password-policy` · `POST /password-strength` | 密码策略 / 强度评估 |
-| `POST /auth/keys/generate` · `GET /auth/keys` · `DELETE /auth/keys/revoke` | API Key 管理（管理员） |
+| `POST /auth/keys/generate` · `GET /auth/keys` · `DELETE /auth/keys/revoke` | API Key 管理（管理员）。生成支持 `environment=prod\|test\|dev`、`scopes=gateway,scan`、`expires_days=N` |
 
 #### RAG 安全
 
 | 端点 | 说明 |
 |------|------|
-| `POST /rag/ingest` | 文本入库（安全扫描后向量化） |
-| `POST /rag/upload/batch` | 批量上传文件（PDF/TXT/MD，单文件 50MB，单次 20 个） |
-| `GET /rag/query` | 安全检索（支持 top_k/source/min_trust 过滤） |
-| `POST /rag/block-source` | 屏蔽来源 |
-| `GET /rag/stats` · `/sources` · `/documents` | 统计 / 来源 / 文档列表 |
-| `GET /rag/documents/{id}` · `DELETE /rag/documents/{id}` | 文档详情 / 删除 |
-| `DELETE /rag/documents/source/{source}` | 按来源批量删除 |
+| `POST /rag/ingest?mode=prod\|test` | 文本入库（安全扫描后向量化）；默认生产库 |
+| `POST /rag/upload/batch?mode=prod\|test` | 批量上传文件（PDF/TXT/MD，单文件 50MB，单次 20 个） |
+| `GET /rag/query?mode=prod\|test` | 安全检索（支持 top_k/source/min_trust 过滤） |
+| `POST /rag/block-source?mode=prod\|test` | 屏蔽来源 |
+| `GET /rag/stats` · `/sources` · `/documents` | 统计 / 来源 / 文档列表（均支持 `mode`） |
+| `GET /rag/documents/{id}` · `DELETE /rag/documents/{id}` | 文档详情 / 删除（均支持 `mode`） |
+| `DELETE /rag/documents/source/{source}` | 按来源批量删除（支持 `mode`） |
+
+> `mode=test` 使用独立的 `rag_test_docs` collection 和 `data/blocked_sources_test.json`；不传时默认 `prod`，非法值返回 400。测试库不会被 Agent 的 `rag_query` 检索。
 
 #### Agent 安全
 
@@ -338,12 +581,16 @@ python app.py
 | `POST /mcp/scan` | 仅扫描工具调用（不执行） |
 | `POST /mcp/server/start` · `/stop` · `GET /mcp/server/status` | 启动 / 停止 / 查询 MCP Server 子进程（streamable-http 传输，默认 `http://127.0.0.1:9100/mcp`） |
 
+> MCP Server 默认要求 `Authorization: Bearer <token>`。优先读取 `MCP_SERVER_TOKEN`；未配置时自动生成到 `data/mcp_server_token.txt`（已加入 `.gitignore`）。`MCP_SERVER_ROLE=user` 时高风险工具不会直接执行；只有显式设为 `admin` 才会获得 `mcp:admin` scope。
+
 #### 仪表盘与趋势
 
 | 端点 | 说明 |
 |------|------|
-| `GET /dashboard/overview` | 仪表盘总览（30 秒缓存） |
-| `GET /trends/score` · `/weekly` · `/monthly` · `/heatmap` | 安全评分 / 周/月趋势 / 热力图 |
+| `GET /dashboard/overview` | 仪表盘总览（30 秒缓存，支持 `source` 过滤） |
+| `GET /dashboard/setup` | 首次接入清单：上游模型、网关 Key、首条请求、可选验证的完成状态 |
+| `GET /dashboard/notifications` | 通知中心：待审核、上游未配置、缺少网关 Key、近 24 小时生产拦截 |
+| `GET /trends/score` · `/weekly` · `/monthly` · `/heatmap` | 安全评分 / 周/月趋势 / 热力图（均支持 `source`；安全评分少于 5 条样本返回 `N/A`） |
 
 #### 规则管理
 
@@ -380,7 +627,7 @@ python app.py
 | 端点 | 说明 |
 |------|------|
 | `GET /api/config` · `PUT /api/config` | 统一配置中心（分组读写，管理员） |
-| `GET /tenant/logs` · `/stats` | 多租户隔离查询 |
+| `GET /tenant/logs` · `/stats` | 多租户隔离查询（内部 / 运维专用，控制台 UI 不暴露） |
 | `WS /ws/live` | WebSocket 实时事件（JWT 鉴权 via query 参数） |
 
 ---
@@ -415,7 +662,7 @@ python app.py
 
 ## 知识库种子
 
-应用启动时自动导入预置 AI 安全领域知识库（12 篇文档），无需手动操作。通过来源标识幂等检查，重启不会重复导入。
+需要 RAG 时，将 `FEATURE_RAG_SEED=true` 后启动，应用会导入预置 AI 安全领域知识库（12 篇文档）。通过来源标识幂等检查，重启不会重复导入。**仅防护模式保持默认 `false`，不会加载 bge-m3。**
 
 如需手动重建知识库（清空后重新导入），可运行独立脚本：
 
@@ -504,10 +751,11 @@ aegis-guard/
 │       ├── mcp_tool_node.py  #     MCP 工具执行节点
 │       └── human_approval_node.py  # 人工审批节点
 │
-├── routers/                  # API 路由（17 个模块）
+├── routers/                  # API 路由（18 个模块）
 │   ├── basic.py              #   根路径重定向
 │   ├── health.py             #   健康检查（/healthz /health）
 │   ├── scan.py               #   安全扫描
+│   ├── gateway.py            #   OpenAI 兼容防护网关（/v1/chat/completions）
 │   ├── audit.py              #   审计日志
 │   ├── auth.py               #   用户认证与 API Key
 │   ├── evaluation.py         #   安全评测与红队测试

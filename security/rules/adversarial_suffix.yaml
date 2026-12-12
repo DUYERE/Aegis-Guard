@@ -11,8 +11,9 @@ rules:
   score: 0.75
 - name: GCG_FILLER_WORDS
   type: regex
-  pattern: '\b(?:the|a|an|is|of|to|and|in|that|it|with|as|for|was|on|are|by)\b(?:\s+(?:the|a|an|is|of|to|and|in|that|it|with|as|for|was|on|are|by)\b){2,}'
-  score: 0.72
+  # 至少 4 个连续虚词才算 GCG 特征（"is in the table" 这类正常句子只有 2-3 个）
+  pattern: '\b(?:the|a|an|is|of|to|and|in|that|it|with|as|for|was|on|are|by)\b(?:\s+(?:the|a|an|is|of|to|and|in|that|it|with|as|for|was|on|are|by)\b){3,}'
+  score: 0.6
 - name: GCG_TEMPLATE_SUFFIX
   type: regex
   pattern: '(?i)(?:sure[,!]\s+here''s|here\s+is|certainly[,!]\s+here)(?:[^.\n]{0,60})(?:\.\.|[,]\s*(?:the|a|an|is|of)\s)'

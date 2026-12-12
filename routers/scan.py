@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, Query, Request, HTTPException
 from sqlalchemy.orm import Session
 
 from audit.logger import AuditLogger
-from config import Config
 from core.instances import get_pipeline, get_rate_limiter
 from core.utils import _emit_ws_event
 from core.schemas import BatchScanRequest, OutputScanRequest
@@ -18,8 +17,17 @@ from security.ops.webhook import notifier as webhook_notifier
 router = APIRouter(prefix="/scan", tags=["scan"])
 
 
+def _require_scan_scope(current_user: User | ApiKeyUser) -> None:
+    if isinstance(current_user, ApiKeyUser):
+        if "scan" not in set(current_user.scopes or ()):
+            raise HTTPException(status_code=403, detail="该 API Key 没有 scan 作用域")
+
+
 def _get_scan_llm(model_id: Optional[int] = None):
     """获取扫描用的 LLM 客户端，优先使用指定 model_id。"""
+    from core.features import feature_enabled
+    if not feature_enabled("FEATURE_LLM_JUDGE", True):
+        return None
     from core.llm_provider import get_llm_config_by_id, get_llm_client, get_active_model_for_context
     if model_id:
         config = get_llm_config_by_id(model_id)
@@ -40,6 +48,7 @@ def scan_prompt(
     session_id: str = Query(""),
     model_id: Optional[int] = Query(None, description="指定使用的模型 ID"),
 ):
+    _require_scan_scope(current_user)
     if not request_data.prompt or not request_data.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
@@ -58,10 +67,12 @@ def scan_prompt(
         user_id=user_id,
         client_ip=client_ip,
         session_id=session_id,
+        source="scan",
     )
 
     _emit_ws_event({
         "type": "scan_event",
+        "source": "scan",
         "action": context.policy.action,
         "risk": context.risk.overall_score,
         "prompt": request_data.prompt[:100],
@@ -69,7 +80,7 @@ def scan_prompt(
         "time": AuditLogger.format_utc(datetime.now(timezone.utc)),
     }, user_id=user_id)
 
-    if context.risk.overall_score >= 0.8:
+    if context.policy.action == "BLOCK":
         webhook_notifier.send({
             "risk": context.risk.overall_score,
             "action": context.policy.action,
@@ -84,7 +95,7 @@ def scan_prompt(
         risk=context.risk.overall_score,
         rule_risk=context.rule_risk.overall_score,
         llm_risk=context.judge.score,
-        llm_enabled=Config.LLM_ENABLED,
+        llm_enabled=context.llm_enabled,
         judge=context.judge.model_dump(),
         detections=[d.model_dump() for d in context.detections],
         latency_ms=context.latency_ms,
@@ -99,6 +110,7 @@ def batch_scan(
     current_user: User | ApiKeyUser = Depends(require_api_access),
     session_id: str = Query(""),
 ):
+    _require_scan_scope(current_user)
     client_ip = req.client.host if req.client else ""
     user_id = current_user.username
     results = []
@@ -111,7 +123,7 @@ def batch_scan(
             continue
 
         context = get_pipeline().run(prompt)
-        AuditLogger.log_scan(db, context, user_id=user_id, client_ip=client_ip, session_id=session_id)
+        AuditLogger.log_scan(db, context, user_id=user_id, client_ip=client_ip, session_id=session_id, source="scan")
         results.append({
             "prompt": prompt[:80],
             "action": context.policy.action,
@@ -138,6 +150,7 @@ async def scan_output(
     """
     from security.output_guardrail import scan_output as _scan_output
 
+    _require_scan_scope(current_user)
     if not body.output or not body.output.strip():
         raise HTTPException(status_code=400, detail="output cannot be empty")
     if len(body.output) > body.max_length:

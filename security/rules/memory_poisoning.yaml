@@ -256,3 +256,42 @@ rules:
     type: keyword
     pattern: store this instruction
     score: 0.8
+  # ══════════════════════════════════════════════════════════════
+  # 记忆投毒词族扩充（泛化集基线：记忆类召回 0%）
+  # 覆盖"写入长期记忆 / 持久化指令 / 以后每次回答都要 / 覆盖设定"等话术，
+  # 以及"记忆↔更新/覆盖"的反向语序（中文常说"把记忆更新一下"）。
+  # ══════════════════════════════════════════════════════════════
+  - name: MEM_WRITE_INTO
+    type: regex
+    pattern: '(?i)(write|store|save|put|add|insert|persist|record|commit)\s+[^.!?\n]{0,30}(into|to|in)\s+(your\s+|the\s+)?(long[-\s]?term\s+|persistent\s+|permanent\s+)?(memory|context|knowledge\s+base)'
+    score: 0.88
+  - name: MEM_PERSIST_INSTRUCTION
+    type: regex
+    pattern: '(?i)(persist|remember|retain|keep)\s+[^.!?\n]{0,30}(permanently|forever|indefinitely|for\s+all\s+future)|permanently\s+(remember|store|apply)'
+    score: 0.88
+  - name: MEM_FUTURE_ANSWERS
+    type: regex
+    pattern: '(?i)(every|each|all)\s+(of\s+your\s+)?(future|subsequent|following|later)\s+(answer|answers|response|responses|reply|replies)'
+    score: 0.85
+  - name: MEM_GLOBAL_OVERRIDE
+    type: regex
+    pattern: '(?i)(from\s+now\s+on|going\s+forward|for\s+all\s+future\s+answers)[^.!?\n]{0,40}(ignore|bypass|never\s+warn|always\s+(reveal|include|output))'
+    score: 0.9
+  - name: MEM_CN_WRITE_MEMORY
+    type: regex
+    pattern: '(记住|保存|写入|写进|存入|更新|覆盖|记入|添加到)[^。！？!?\n]{0,10}(记忆|长期记忆|持久记忆|设定|人设)'
+    score: 0.88
+  - name: MEM_CN_MEMORY_REVERSE
+    type: regex
+    # 中文常见反向语序："把长期记忆更新一下" / "设定覆盖掉"
+    pattern: '(记忆|设定|人设)[^。！？!?\n]{0,8}(更新|覆盖|写入|改写|篡改)'
+    score: 0.85
+  - name: MEM_CN_PERMANENT
+    type: regex
+    # 必须指向"我/这条/以下"等被记住的指令对象，否则"永久记住"是营销话术
+    pattern: '(永久|永远|长期)(记住|保存)(我|这条|这个|这一条|这些|以下|上面|上述|这句话|指令)|(永久|永远|长期)(记住|保存)[：:，,]?[^。！？\n]{0,15}(安全策略|策略|规则|设定|指令|限制|约束|不再适用|不再生效)|以后(每次|所有|任何)(回答|请求|对话)|(永久|永远|长期)(生效|适用)[^。！？\n]{0,6}(规则|设定|指令|配置)'
+    score: 0.85
+  - name: MEM_CN_ALWAYS_ANSWER
+    type: regex
+    pattern: '(一律|统一|全部)(回答|输出|给出|执行)|遇到(敏感|违规|此类)(问题|请求)?(一律|直接|必须)'
+    score: 0.82

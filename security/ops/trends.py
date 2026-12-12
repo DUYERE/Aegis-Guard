@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from database.models import AuditLog
 
@@ -10,15 +11,23 @@ from database.models import AuditLog
 class TrendAnalyzer:
     """安全态势分析器，生成趋势报告。"""
 
+    MIN_SAMPLE_SIZE = 5
+
     @staticmethod
-    def weekly_trend(db: Session, weeks: int = 12) -> dict:
+    def _apply_source(query, source: str | None):
+        """按审计来源过滤；unknown 同时兼容历史 NULL 数据。"""
+        if not source or source == "all":
+            return query
+        if source == "unknown":
+            return query.filter(or_(AuditLog.source.is_(None), AuditLog.source == "unknown"))
+        return query.filter(AuditLog.source == source)
+
+    @staticmethod
+    def weekly_trend(db: Session, weeks: int = 12, source: str | None = None) -> dict:
         """过去 N 周的风险趋势。"""
         since = datetime.now(timezone.utc) - timedelta(weeks=weeks)
-        logs = (
-            db.query(AuditLog)
-            .filter(AuditLog.created_at >= since.replace(tzinfo=None))
-            .all()
-        )
+        query = db.query(AuditLog).filter(AuditLog.created_at >= since.replace(tzinfo=None))
+        logs = TrendAnalyzer._apply_source(query, source).all()
 
         weeks_data: dict[str, dict] = defaultdict(
             lambda: {"total": 0, "blocked": 0, "risk_sum": 0.0, "latency_sum": 0.0}
@@ -53,14 +62,11 @@ class TrendAnalyzer:
         }
 
     @staticmethod
-    def monthly_trend(db: Session, months: int = 12) -> dict:
+    def monthly_trend(db: Session, months: int = 12, source: str | None = None) -> dict:
         """过去 N 月的风险趋势。"""
         since = datetime.now(timezone.utc) - timedelta(days=months * 30)
-        logs = (
-            db.query(AuditLog)
-            .filter(AuditLog.created_at >= since.replace(tzinfo=None))
-            .all()
-        )
+        query = db.query(AuditLog).filter(AuditLog.created_at >= since.replace(tzinfo=None))
+        logs = TrendAnalyzer._apply_source(query, source).all()
 
         months_data: dict[str, dict] = defaultdict(
             lambda: {"total": 0, "blocked": 0, "risk_sum": 0.0, "latency_sum": 0.0}
@@ -95,14 +101,11 @@ class TrendAnalyzer:
         }
 
     @staticmethod
-    def daily_heatmap(db: Session, days: int = 90) -> list[dict]:
+    def daily_heatmap(db: Session, days: int = 90, source: str | None = None) -> list[dict]:
         """生成每日风险热力图数据。"""
         since = datetime.now(timezone.utc) - timedelta(days=days)
-        logs = (
-            db.query(AuditLog)
-            .filter(AuditLog.created_at >= since.replace(tzinfo=None))
-            .all()
-        )
+        query = db.query(AuditLog).filter(AuditLog.created_at >= since.replace(tzinfo=None))
+        logs = TrendAnalyzer._apply_source(query, source).all()
 
         daily: dict[str, dict] = defaultdict(
             lambda: {"count": 0, "risk_sum": 0.0}
@@ -125,17 +128,28 @@ class TrendAnalyzer:
         return heatmap
 
     @staticmethod
-    def security_score(db: Session, days: int = 30) -> dict:
-        """综合安全评分（0-100）。"""
+    def security_score(db: Session, days: int = 30, source: str | None = None) -> dict:
+        """综合安全评分（0-100）。
+
+        样本不足时返回 score=None，避免把“没有流量”误读为“很安全”。
+        """
         since = datetime.now(timezone.utc) - timedelta(days=days)
-        logs = (
-            db.query(AuditLog)
-            .filter(AuditLog.created_at >= since.replace(tzinfo=None))
-            .all()
-        )
+        query = db.query(AuditLog).filter(AuditLog.created_at >= since.replace(tzinfo=None))
+        logs = TrendAnalyzer._apply_source(query, source).all()
 
         if not logs:
-            return {"score": 100, "grade": "A", "summary": "无数据"}
+            return {
+                "score": None,
+                "grade": "N/A",
+                "period_days": days,
+                "total_scans": 0,
+                "blocked": 0,
+                "avg_risk": 0,
+                "source": source or "all",
+                "sample_size": 0,
+                "sample_sufficient": False,
+                "summary": "数据不足，暂不评分",
+            }
 
         total = len(logs)
         blocked = sum(1 for l in logs if l.action == "BLOCK")
@@ -147,8 +161,11 @@ class TrendAnalyzer:
         score -= (blocked / total) * 20  # 拦截率扣分（越高说明攻击越多）
 
         score = max(0, min(100, round(score, 1)))
+        sample_sufficient = total >= TrendAnalyzer.MIN_SAMPLE_SIZE
 
-        if score >= 90:
+        if not sample_sufficient:
+            grade = "N/A"
+        elif score >= 90:
             grade = "A"
         elif score >= 75:
             grade = "B"
@@ -159,15 +176,21 @@ class TrendAnalyzer:
         else:
             grade = "F"
 
+        summary = (
+            f"安全评分 {score}/100 ({grade}级)，"
+            f"近{days}天共 {total} 次扫描，拦截 {blocked} 次"
+            if sample_sufficient
+            else f"样本不足（{total}/{TrendAnalyzer.MIN_SAMPLE_SIZE} 次），暂不评分"
+        )
         return {
-            "score": score,
+            "score": score if sample_sufficient else None,
             "grade": grade,
             "period_days": days,
             "total_scans": total,
             "blocked": blocked,
             "avg_risk": round(avg_risk, 3),
-            "summary": (
-                f"安全评分 {score}/100 ({grade}级)，"
-                f"近{days}天共 {total} 次扫描，拦截 {blocked} 次"
-            ),
+            "source": source or "all",
+            "sample_size": total,
+            "sample_sufficient": sample_sufficient,
+            "summary": summary,
         }

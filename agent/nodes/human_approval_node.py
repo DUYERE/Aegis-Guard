@@ -24,23 +24,43 @@ def human_approval_node(state: dict) -> dict:
     from datetime import datetime, timezone, timedelta
 
     approval_id = state.get("approval_id", "")
+    thread_id_val = state.get("thread_id", "default")
+    user_input_val = state.get("user_input", "")
 
     if approval_id:
         req = approval_manager.get(approval_id)
-        if req:
+        # 审批必须绑定到同一个线程、同一条 prompt。只凭 approval_id 恢复会让
+        # 已批准的旧请求被拿来放行一条新的 prompt。
+        if (req and req.scope == "prompt"
+                and req.thread_id == thread_id_val
+                and req.user_input == user_input_val):
             if req.status == ApprovalStatus.APPROVED:
-                return {"approval_status": "approved", "action": "ALLOW", "blocked": False}
+                return {
+                    "approval_id": req.id,
+                    "approval_scope": "prompt",
+                    "prompt_approved": True,
+                    "approval_status": "prompt_approved",
+                    "action": "ALLOW",
+                    "blocked": False,
+                }
             elif req.status == ApprovalStatus.REJECTED:
-                return {"approval_status": "rejected", "action": "BLOCK", "blocked": True}
+                return {
+                    "approval_id": req.id,
+                    "approval_scope": "prompt",
+                    "prompt_approved": False,
+                    "approval_status": "rejected",
+                    "action": "BLOCK",
+                    "blocked": True,
+                }
 
-    # 幂等守卫：复用该线程同内容的既有审批请求
-    # - PENDING → 复用（继续等待审批，不重复创建）
-    # - 15 分钟内已 APPROVED/REJECTED → 直接采用审批结果（resume 重执行场景）
-    thread_id_val = state.get("thread_id", "default")
-    user_input_val = state.get("user_input", "")
+    # 幂等守卫：复用该线程同内容的既有 prompt 审批请求。
+    # 只复用 scope=prompt 的记录；工具审批记录绑定的是具体工具参数，
+    # 不能拿来给 prompt 放行，更不能被 prompt 审批反向复用。
     req = None
     try:
         for r in approval_manager.list_by_thread(thread_id_val):
+            if r.scope != "prompt":
+                continue
             if r.user_input != user_input_val:
                 continue
             if r.status == ApprovalStatus.PENDING:
@@ -52,9 +72,23 @@ def human_approval_node(state: dict) -> dict:
                 rc = rc.replace(tzinfo=timezone.utc)
             if rc is not None and datetime.now(timezone.utc) - rc < timedelta(minutes=15):
                 if r.status == ApprovalStatus.APPROVED:
-                    return {"approval_id": r.id, "approval_status": "approved", "action": "ALLOW", "blocked": False}
+                    return {
+                        "approval_id": r.id,
+                        "approval_scope": "prompt",
+                        "prompt_approved": True,
+                        "approval_status": "prompt_approved",
+                        "action": "ALLOW",
+                        "blocked": False,
+                    }
                 if r.status == ApprovalStatus.REJECTED:
-                    return {"approval_id": r.id, "approval_status": "rejected", "action": "BLOCK", "blocked": True}
+                    return {
+                        "approval_id": r.id,
+                        "approval_scope": "prompt",
+                        "prompt_approved": False,
+                        "approval_status": "rejected",
+                        "action": "BLOCK",
+                        "blocked": True,
+                    }
             break  # 只看最近一条同内容记录
     except Exception:
         pass
@@ -65,6 +99,7 @@ def human_approval_node(state: dict) -> dict:
             user_input=user_input_val,
             risk_score=state.get("risk_score", 0.0),
             reason=state.get("policy_reason", ""),
+            scope="prompt",
         )
 
     decision = interrupt({
@@ -77,13 +112,29 @@ def human_approval_node(state: dict) -> dict:
     })
 
     # 恢复执行时，decision 为 Command(resume=...) 传入的值（dict）。
-    # 兼容两种格式：显式 {"approved": True} 或携带 {"approval_status": "approved"}。
+    # 只接受 prompt 审批决策；工具审批决策不得在这里放行。
     approved = False
-    if isinstance(decision, dict):
-        approved = bool(decision.get("approved")) or decision.get("approval_status") == "approved"
+    if isinstance(decision, dict) and decision.get("approval_scope", "prompt") != "tool":
+        approved = bool(decision.get("approved")) or decision.get("approval_status") in (
+            "approved", "prompt_approved",
+        )
     if approved:
         approval_manager.approve(req.id, decision.get("note", "") if isinstance(decision, dict) else "")
-        return {"approval_id": req.id, "approval_status": "approved", "action": "ALLOW", "blocked": False}
+        return {
+            "approval_id": req.id,
+            "approval_scope": "prompt",
+            "prompt_approved": True,
+            "approval_status": "prompt_approved",
+            "action": "ALLOW",
+            "blocked": False,
+        }
     else:
         approval_manager.reject(req.id, decision.get("note", "") if isinstance(decision, dict) else "")
-        return {"approval_id": req.id, "approval_status": "rejected", "action": "BLOCK", "blocked": True}
+        return {
+            "approval_id": req.id,
+            "approval_scope": "prompt",
+            "prompt_approved": False,
+            "approval_status": "rejected",
+            "action": "BLOCK",
+            "blocked": True,
+        }

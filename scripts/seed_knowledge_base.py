@@ -465,7 +465,7 @@ def main():
     total_chunks = 0
     ingested_count = 0
     for source, content in SEED_DOCUMENTS:
-        result = store.add_documents(content.strip(), source)
+        result = store.add_documents(content.strip(), source, trusted=True)
         if result["ingested"]:
             chunks = result["chunks_added"]
             total_chunks += chunks

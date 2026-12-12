@@ -7,6 +7,27 @@ from database.models import AuditLog, EvaluationRun
 from security.context import SecurityContext
 
 
+# 审计事件来源：生产网关 / 扫描接口 / Agent 靶场 / RAG 靶场 / 评测 / 历史未知
+AUDIT_SOURCES = ("gateway", "scan", "agent", "rag", "evaluation", "unknown")
+_SOURCE_LABELS = {
+    "gateway": "防护网关",
+    "scan": "扫描接口",
+    "agent": "Agent 验证",
+    "rag": "RAG 验证",
+    "evaluation": "评测任务",
+    "unknown": "未标记",
+}
+
+
+def normalize_audit_source(source: str | None) -> str:
+    value = (source or "unknown").strip().lower()
+    return value if value in AUDIT_SOURCES else "unknown"
+
+
+def audit_source_label(source: str | None) -> str:
+    return _SOURCE_LABELS.get(normalize_audit_source(source), "未标记")
+
+
 class AuditLogger:
 
     @staticmethod
@@ -41,6 +62,7 @@ class AuditLogger:
         user_id: str = "anonymous",
         client_ip: str = "",
         session_id: str = "",
+        source: str = "unknown",
     ) -> AuditLog:
         matched = [
             d.reason for d in context.detections if d.risk
@@ -57,6 +79,7 @@ class AuditLogger:
             user_id=user_id,
             client_ip=client_ip,
             session_id=session_id,
+            source=normalize_audit_source(source),
             rule_risk=context.rule_risk.overall_score,
             llm_risk=context.judge.score,
             final_risk=context.risk.overall_score,
@@ -77,6 +100,12 @@ class AuditLogger:
         db.add(entry)
         db.commit()
         db.refresh(entry)
+        # 新增审计记录后让 Dashboard/Lab 的 30 秒缓存立即失效，避免扫完仍显示旧 KPI。
+        try:
+            from core.instances import get_dashboard_cache
+            get_dashboard_cache()["entries"].clear()
+        except Exception:
+            pass
         return entry
 
     @staticmethod
@@ -86,8 +115,11 @@ class AuditLogger:
         offset: int = 0,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
+        source: str | None = None,
     ) -> list[AuditLog]:
         query = db.query(AuditLog)
+        if source:
+            query = query.filter(AuditLog.source == normalize_audit_source(source))
         # 数据库统一存储 naive UTC datetime，需将 aware datetime 转换为 UTC 再剥离 tzinfo
         # 仅 replace(tzinfo=None) 会保留原本地时间数值，导致查询范围偏移（修复时区 bug）
         if start_date:
@@ -110,13 +142,17 @@ class AuditLogger:
         )
 
     @staticmethod
-    def get_stats(db: Session, days: int = 7) -> dict:
+    def get_stats(db: Session, days: int = 7, source: str | None = None) -> dict:
         since = datetime.now(timezone.utc) - timedelta(days=days)
-        logs = (
-            db.query(AuditLog)
-            .filter(AuditLog.created_at >= since.replace(tzinfo=None))
-            .all()
-        )
+        normalized_source = normalize_audit_source(source) if source else None
+        query = db.query(AuditLog).filter(AuditLog.created_at >= since.replace(tzinfo=None))
+        if normalized_source and normalized_source != "unknown":
+            query = query.filter(AuditLog.source == normalized_source)
+        elif normalized_source == "unknown":
+            query = query.filter(
+                (AuditLog.source == "unknown") | (AuditLog.source.is_(None))
+            )
+        logs = query.all()
 
         total = len(logs)
         blocked = sum(1 for l in logs if l.action == "BLOCK")
@@ -171,6 +207,8 @@ class AuditLogger:
 
         return {
             "period_days": days,
+            "source": normalized_source or "all",
+            "source_label": "全部来源" if not normalized_source else audit_source_label(normalized_source),
             "total_scans": total,
             "blocked": blocked,
             "reviewed": reviewed,

@@ -3,8 +3,24 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from config import Config
+from core.features import feature_enabled
 
 router = APIRouter(tags=["basic"])
+
+
+@router.get("/features")
+def features():
+    """公开的功能开关快照，供前端隐藏已关闭的导航入口。
+
+    仅返回布尔值，不包含密钥、模型或租户信息。
+    """
+    return {
+        "gateway": feature_enabled("FEATURE_GATEWAY", True),
+        "rag": feature_enabled("FEATURE_RAG", True),
+        "agent": feature_enabled("FEATURE_AGENT", True),
+        "mcp": feature_enabled("FEATURE_MCP", True),
+        "evaluation": feature_enabled("FEATURE_EVALUATION", False),
+    }
 
 
 @router.get("/")

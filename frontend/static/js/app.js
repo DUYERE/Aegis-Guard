@@ -4,12 +4,87 @@
  */
 const API = '';
 
+// RAG 当前模式：prod=生产知识库，test=隔离的验证知识库
+var _ragMode = 'prod';
+var _ragProdEdit = false;
+
+// 全局审计来源：让总览、趋势、审计和深链共享同一个“生产/验证”上下文
+var AUDIT_SCOPE_VALUES = ['gateway', 'scan', 'agent', 'rag', 'evaluation', 'unknown'];
+var AUDIT_SCOPE_LABELS = {
+  all: '全部来源',
+  gateway: '生产网关',
+  scan: '扫描接口',
+  agent: 'Agent 验证',
+  rag: 'RAG 验证',
+  evaluation: '评测任务',
+  unknown: '历史未标记',
+};
+var _scopeSource = 'all';
+
+function normalizeScopeSource(value) {
+  const v = String(value || 'all').toLowerCase();
+  return AUDIT_SCOPE_VALUES.indexOf(v) !== -1 ? v : 'all';
+}
+
+function initScopeFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    _scopeSource = normalizeScopeSource(params.get('source'));
+  } catch (_) {
+    _scopeSource = 'all';
+  }
+  const dash = document.getElementById('dash-source-filter');
+  if (dash) dash.value = _scopeSource;
+  const audit = document.getElementById('audit-source-filter');
+  if (audit) audit.value = _scopeSource === 'all' ? '' : _scopeSource;
+  const trend = document.getElementById('trend-source-filter');
+  if (trend) trend.value = _scopeSource;
+}
+
+function setScopeSource(source, options) {
+  _scopeSource = normalizeScopeSource(source);
+  const opts = options || {};
+  if (opts.updateUrl !== false) {
+    try {
+      const url = new URL(window.location.href);
+      if (_scopeSource === 'all') url.searchParams.delete('source');
+      else url.searchParams.set('source', _scopeSource);
+      history.replaceState(null, '', url.pathname + url.search + url.hash);
+    } catch (_) {}
+  }
+  const dash = document.getElementById('dash-source-filter');
+  if (dash) dash.value = _scopeSource;
+  const audit = document.getElementById('audit-source-filter');
+  if (audit) audit.value = _scopeSource === 'all' ? '' : _scopeSource;
+  const trend = document.getElementById('trend-source-filter');
+  if (trend) trend.value = _scopeSource;
+  return _scopeSource;
+}
+
+function pageUrl(page, source) {
+  const target = source === undefined ? _scopeSource : normalizeScopeSource(source);
+  const url = new URL(window.location.href);
+  if (target === 'all') url.searchParams.delete('source');
+  else url.searchParams.set('source', target);
+  url.hash = '#' + page;
+  return url.pathname + url.search + url.hash;
+}
+
+function scopeLabel(source) {
+  return AUDIT_SCOPE_LABELS[normalizeScopeSource(source)] || AUDIT_SCOPE_LABELS.all;
+}
+
 // ═══════════════════════════════════════════════ Toast System
+const TOAST_ICONS = {
+  error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>',
+  warning: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9L2.4 18a2 2 0 001.7 3h15.8a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>'
+};
 function showToast(msg, type = 'error', duration = 4000) {
-  const icons = { error: '✕', success: '✓', warning: '⚠', info: 'ℹ' };
   const toast = document.createElement('div');
   toast.className = 'toast toast-' + type;
-  toast.innerHTML = `<span class="toast-icon">${icons[type] || 'ℹ'}</span><span class="toast-msg">${escapeHtml(msg)}</span><button class="toast-close" onclick="this.parentElement.remove()">×</button>`;
+  toast.innerHTML = `<span class="toast-icon">${TOAST_ICONS[type] || TOAST_ICONS.info}</span><span class="toast-msg">${escapeHtml(msg)}</span><button class="toast-close" onclick="this.parentElement.remove()" aria-label="关闭提示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
   document.getElementById('toast-container').appendChild(toast);
   setTimeout(() => { toast.style.opacity = '0'; toast.style.transform = 'translateX(40px)'; setTimeout(() => toast.remove(), 300); }, duration);
 }
@@ -61,7 +136,7 @@ function renderPagination(containerId, pagerKey) {
   if (!container) return;
   container.innerHTML = total === 0
     ? '<span class="text-muted text-sm">暂无数据</span>'
-    : `<div class="flex gap-8" style="align-items:center;flex-wrap:wrap;">
+    : `<div class="flex gap-8 pager-meta" style="align-items:center;flex-wrap:wrap;">
         <span class="text-muted text-sm">${start}-${end} / 共 ${total} 条</span>
         <select class="form-select" style="width:auto;font-size:12px;padding:2px 24px 2px 8px;" onchange="changePageSize('${pagerKey}',this.value)">
           <option value="10" ${pageSize === 10 ? 'selected' : ''}>10/页</option>
@@ -70,16 +145,18 @@ function renderPagination(containerId, pagerKey) {
           <option value="100" ${pageSize === 100 ? 'selected' : ''}>100/页</option>
         </select>
       </div>
-      <div class="flex gap-4" style="align-items:center;flex-wrap:wrap;">
-        <button class="btn btn-outline btn-xs" onclick="gotoPage('${pagerKey}',0)" ${page === 0 ? 'disabled' : ''}>«</button>
-        <button class="btn btn-outline btn-xs" onclick="gotoPage('${pagerKey}',${page - 1})" ${page === 0 ? 'disabled' : ''}>‹</button>
+      <div class="flex gap-4 pager-nav" style="align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-outline btn-xs pager-btn" aria-label="第一页" onclick="gotoPage('${pagerKey}',0)" ${page === 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 6l-6 6 6 6"/><path d="M18 6l-6 6 6 6"/></svg></button>
+        <button class="btn btn-outline btn-xs pager-btn" aria-label="上一页" onclick="gotoPage('${pagerKey}',${page - 1})" ${page === 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
         ${pageBtns}
-        <button class="btn btn-outline btn-xs" onclick="gotoPage('${pagerKey}',${page + 1})" ${page + 1 >= totalPages ? 'disabled' : ''}>›</button>
-        <button class="btn btn-outline btn-xs" onclick="gotoPage('${pagerKey}',${totalPages - 1})" ${page + 1 >= totalPages ? 'disabled' : ''}>»</button>
+        <button class="btn btn-outline btn-xs pager-btn" aria-label="下一页" onclick="gotoPage('${pagerKey}',${page + 1})" ${page + 1 >= totalPages ? 'disabled' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+        <button class="btn btn-outline btn-xs pager-btn" aria-label="最后一页" onclick="gotoPage('${pagerKey}',${totalPages - 1})" ${page + 1 >= totalPages ? 'disabled' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l6 6-6 6"/><path d="M13 6l6 6-6 6"/></svg></button>
+        <span class="pager-jump flex gap-4" style="align-items:center;">
         <span class="text-muted text-xs" style="margin-left:4px;">跳至</span>
         <input type="number" class="form-input" min="1" max="${totalPages}" value="${page + 1}" style="width:56px;font-size:12px;padding:2px 6px;text-align:center;" onkeydown="if(event.key==='Enter')jumpToPage('${pagerKey}',this.value)" />
         <span class="text-muted text-xs">页</span>
-        <button class="btn btn-outline btn-xs" onclick="jumpToPage('${pagerKey}',this.previousElementSibling.previousElementSibling.value)">Go</button>
+        <button class="btn btn-outline btn-xs" onclick="jumpToPage('${pagerKey}',this.parentElement.querySelector('input').value)">跳转</button>
+        </span>
       </div>`;
 }
 
@@ -216,8 +293,8 @@ function hideLoginOverlay() {
 function toggleLoginPwd() {
   const inp = document.getElementById('login-password');
   const btn = document.getElementById('login-pwd-toggle-btn');
-  if (inp.type === 'password') { inp.type = 'text'; btn.textContent = '🙈'; }
-  else { inp.type = 'password'; btn.textContent = '👁'; }
+  if (inp.type === 'password') { inp.type = 'text'; btn.setAttribute('aria-pressed', 'true'); }
+  else { inp.type = 'password'; btn.setAttribute('aria-pressed', 'false'); }
 }
 
 function _showLoginError(msg) {
@@ -282,6 +359,10 @@ async function doLogin(event) {
     renderUserBox(data.user);
     errBox.classList.add('hidden');
 
+    var featureFlags = await loadFeatureFlags();
+    window._featureFlags = featureFlags || {};
+    applyFeatureVisibility(featureFlags);
+
     // 强制修改密码：打开模态框，不加载页面
     if (data.user.must_change_password) {
       showWarning('首次登录请先修改初始密码');
@@ -292,13 +373,15 @@ async function doLogin(event) {
 
     showSuccess('登录成功，欢迎 ' + (data.user.display_name || data.user.username));
 
-    // 导航到目标页面：先直接调用 loadDashboard，再尝试模拟 nav click
-    // 避免 nav click 因 DOM 未就绪等原因静默失败导致页面空白
-    var validPages = ['dashboard', 'scan', 'audit', 'evaluation', 'rag', 'agent', 'trends', 'rules', 'monitor', 'settings'];
-    var targetPage = (returnHash && validPages.indexOf(returnHash) !== -1) ? returnHash : 'dashboard';
+    // 导航到目标页面：覆盖所有已注册页面，避免从带 hash 的链接登录后丢到总览
+    var validPages = ['dashboard', 'gateway', 'scan', 'audit', 'evaluation', 'rag', 'agent', 'trends', 'rules', 'monitor', 'settings', 'mcp', 'llm', 'lab']
+      .filter(function (p) { return featureFlags[p] !== false; });
+    var hashTarget = _resolveHashTarget(returnHash);
+    var targetPage = (hashTarget.page && validPages.indexOf(hashTarget.page) !== -1) ? hashTarget.page : 'dashboard';
+    initScopeFromUrl();
 
     // 直接调用 switchPage 而非依赖 nav click 事件
-    _switchToPage(targetPage);
+    _switchToPage(targetPage, targetPage === 'rag' ? hashTarget.ragMode : undefined);
 
     // 清除 hash 残留（若 returnHash 为空则保证 URL 干净）
     if (!returnHash && window.location.hash) {
@@ -344,8 +427,44 @@ function renderUserBox(user) {
   if (!user) return;
   document.getElementById('user-box').classList.remove('hidden');
   document.getElementById('user-display-name').textContent = user.display_name || user.username;
-  document.getElementById('user-role-name').textContent = (user.role === 'admin' ? '👑 管理员' : '👤 普通用户') + ' · ' + user.username;
+  document.getElementById('user-role-name').textContent = (user.role === 'admin' ? '管理员' : '普通用户') + ' · ' + user.username;
   document.getElementById('user-avatar').textContent = (user.display_name || user.username).charAt(0).toUpperCase();
+  var topAvatar = document.getElementById('topbar-avatar');
+  if (topAvatar) topAvatar.textContent = (user.display_name || user.username).charAt(0).toUpperCase();
+}
+
+async function loadFeatureFlags() {
+  try {
+    return await apiFetch('/features', { silent: true }) || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function applyFeatureVisibility(flags) {
+  var pages = ['gateway', 'evaluation', 'rag', 'agent', 'mcp'];
+  pages.forEach(function (page) {
+    if (flags[page] === false) {
+      document.querySelectorAll('.nav-item[data-page="' + page + '"]').forEach(function (nav) {
+        nav.dataset.featureHidden = '1';
+        nav.style.display = 'none';
+      });
+      var pageEl = document.getElementById('page-' + page);
+      if (pageEl) pageEl.style.display = 'none';
+    }
+  });
+  // 总览「防护状态」卡片跟随功能开关
+  ['gateway', 'rag', 'agent', 'mcp'].forEach(function (key) {
+    var el = document.getElementById('ss-' + key);
+    if (!el) return;
+    var on = flags[key] !== false;
+    el.textContent = on ? '已启用' : '已关闭';
+    el.className = 'status-pill ' + (on ? 'ok' : 'off');
+  });
+  if (flags.gateway === false) {
+    var gw = document.getElementById('ss-gateway');
+    if (gw) gw.textContent = '已关闭';
+  }
 }
 
 async function checkSessionOnLoad() {
@@ -367,6 +486,21 @@ async function checkSessionOnLoad() {
     hideLoginOverlay();
     renderUserBox(me);
 
+    // 功能开关：隐藏已关闭的导航入口，并避免 hash 落到 404 页面
+    var featureFlags = await loadFeatureFlags();
+    window._featureFlags = featureFlags || {};
+    applyFeatureVisibility(featureFlags);
+
+    // 全局来源上下文（生产/验证）从 URL 恢复
+    initScopeFromUrl();
+
+    // 通知中心与快捷键提示（Windows/Linux 显示 Ctrl K）
+    loadNotifications();
+    if (window._notifRefreshTimer) clearInterval(window._notifRefreshTimer);
+    window._notifRefreshTimer = setInterval(loadNotifications, 60000);
+    const shortcutEl = document.getElementById('search-shortcut');
+    if (shortcutEl && !/Mac|iPhone|iPad/.test(navigator.platform || '')) shortcutEl.textContent = 'Ctrl K';
+
     // 管理员：加载待审批数量 + 定时刷新
     if (me.role === 'admin') {
       loadAgentApprovals();
@@ -380,11 +514,13 @@ async function checkSessionOnLoad() {
     // 按 hash 导航或默认仪表盘
     var hash = '';
     try { hash = window.location.hash.replace('#', ''); } catch (_) {}
-    var validPages = ['dashboard', 'scan', 'audit', 'evaluation', 'rag', 'agent', 'trends', 'rules', 'monitor', 'settings'];
-    var targetPage = (hash && validPages.indexOf(hash) !== -1) ? hash : 'dashboard';
+    var validPages = ['dashboard', 'gateway', 'scan', 'audit', 'evaluation', 'rag', 'agent', 'trends', 'rules', 'monitor', 'settings', 'mcp', 'llm', 'lab']
+      .filter(function (p) { return featureFlags[p] !== false; });
+    var hashTarget = _resolveHashTarget(hash);
+    var targetPage = (hashTarget.page && validPages.indexOf(hashTarget.page) !== -1) ? hashTarget.page : 'dashboard';
 
     // 直接调用 _switchToPage，不依赖 nav click 事件
-    _switchToPage(targetPage);
+    _switchToPage(targetPage, targetPage === 'rag' ? hashTarget.ragMode : undefined);
 
     if (!hash && window.location.hash) {
       try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (_) {}
@@ -590,7 +726,7 @@ async function doEditProfile() {
     return showToast('显示名未发生变化', 'info');
   }
   const btn = document.getElementById('ep-save-btn');
-  btn.disabled = true; btn.textContent = '⏳ 保存中...';
+  btn.disabled = true; btn.textContent = '保存中...';
   inp.disabled = true;
   const t0 = Date.now();
   try {
@@ -603,7 +739,7 @@ async function doEditProfile() {
     renderUserBox(updated);
     // 刷新当前账户卡片
     const roleBadge = updated.role === 'admin'
-      ? '<span class="badge badge-block">管理员</span>'
+      ? '<span class="badge badge-role">管理员</span>'
       : '<span class="badge badge-allow">普通用户</span>';
     document.getElementById('account-info').innerHTML = `
       <div class="flex gap-16 flex-wrap">
@@ -667,7 +803,7 @@ async function doChangePassword() {
   if (!pwd) return showToast('请输入新密码', 'warning');
   if (pwd !== confirmVal) return showToast('两次输入的新密码不一致', 'warning');
   const btn = document.getElementById('pwd-save-btn');
-  btn.disabled = true; btn.textContent = '⏳ 修改中...';
+  btn.disabled = true; btn.textContent = '修改中...';
   try {
     const data = await apiFetch('/change-password', {
       method: 'POST',
@@ -724,7 +860,7 @@ async function doCreateUser() {
   if (!/^[A-Za-z0-9_]+$/.test(username)) return showToast('用户名仅允许字母数字下划线', 'warning');
   if (!password) return showToast('请输入初始密码', 'warning');
   const btn = document.getElementById('uc-save-btn');
-  btn.disabled = true; btn.textContent = '⏳ 创建中...';
+  btn.disabled = true; btn.textContent = '创建中...';
   try {
     await apiFetch('/users', {
       method: 'POST',
@@ -766,7 +902,7 @@ function renderUsersListPage() {
   } else {
     tbody.innerHTML = users.map(u => {
       const roleBadge = u.role === 'admin'
-        ? '<span class="badge badge-block">admin</span>'
+        ? '<span class="badge badge-role">admin</span>'
         : '<span class="badge badge-allow">user</span>';
       const isSelf = _currentUser && u.id === _currentUser.id;
       const resetTitle = isSelf ? '当前用户请使用「修改密码」' : '重置密码';
@@ -774,7 +910,7 @@ function renderUsersListPage() {
       const failInfo = (!u.is_locked && u.failed_login_attempts > 0)
         ? ' <span class="text-muted text-xs">(失败 ' + u.failed_login_attempts + ')</span>' : '';
       const unlockBtn = u.is_locked
-        ? '<button class="btn btn-outline btn-xs" title="解锁账户" style="color:var(--success);" onclick="adminUnlockUser(' + u.id + ', \'' + escapeHtml(u.username) + '\')">🔓</button>'
+        ? '<button class="btn btn-outline btn-xs" title="解锁账户" style="color:var(--success);" onclick="adminUnlockUser(' + u.id + ', \'' + escapeHtml(u.username) + '\')">解锁</button>'
         : '';
       return `<tr>
         <td>${u.id}</td>
@@ -826,7 +962,7 @@ async function doAdminResetPassword() {
   const pwd = document.getElementById('urp-password').value;
   if (!pwd) return showToast('请输入新密码', 'warning');
   const btn = document.getElementById('urp-save-btn');
-  btn.disabled = true; btn.textContent = '⏳ 重置中...';
+  btn.disabled = true; btn.textContent = '重置中...';
   try {
     await apiFetch('/users/' + _userResetPwdTargetId + '/password', {
       method: 'PUT',
@@ -854,10 +990,115 @@ async function deleteUser(userId, username, isSelf) {
   }
 }
 
+// ═══════════════════════════════════════════════ Lab（攻击验证实验室）
+var LAB_TOOLS = [
+  { key: 'scan', label: 'Prompt 验证', hash: 'scan' },
+  { key: 'rag-test', label: 'RAG 验证', hash: 'rag-test' },
+  { key: 'agent', label: 'Agent 验证', hash: 'agent' },
+  { key: 'mcp', label: 'MCP 验证', hash: 'mcp' },
+];
+
+function ensureLabContextBar(page) {
+  if (page === 'rag' && _ragMode !== 'test') {
+    const pageEl = document.getElementById('page-rag');
+    const existing = pageEl && pageEl.querySelector('.lab-contextbar');
+    if (existing) existing.remove();
+    return;
+  }
+  if (['scan', 'agent', 'mcp'].indexOf(page) === -1 && !(page === 'rag' && _ragMode === 'test')) return;
+  const pageEl = document.getElementById('page-' + page);
+  if (!pageEl) return;
+  let bar = pageEl.querySelector('.lab-contextbar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'lab-contextbar';
+    pageEl.insertBefore(bar, pageEl.firstChild);
+  }
+  const current = page === 'rag' ? 'rag-test' : page;
+  bar.innerHTML = '<a href="#lab" onclick="event.preventDefault();_switchToPage(\'lab\')">← 攻击验证</a><span style="color:var(--border);">|</span>' +
+    LAB_TOOLS.map(function (tool) {
+      return '<a href="#' + tool.hash + '" class="' + (tool.key === current ? 'current' : '') + '" onclick="event.preventDefault();openLabTool(\'' + tool.key + '\')">' + tool.label + '</a>';
+    }).join('');
+}
+
+function openLabTool(key) {
+  if (key === 'rag-test') {
+    try { history.replaceState(null, '', '#rag-test'); } catch (_) {}
+    _switchToPage('rag', 'test');
+    return;
+  }
+  try { history.replaceState(null, '', '#' + key); } catch (_) {}
+  _switchToPage(key);
+}
+
+async function loadLabPage() {
+  const flags = window._featureFlags || {};
+  document.querySelectorAll('[data-lab-feature]').forEach(function (card) {
+    const feature = card.dataset.labFeature;
+    card.style.display = (feature === 'scan' || flags[feature] !== false) ? '' : 'none';
+  });
+  try {
+    const [overview, logs] = await Promise.all([
+      apiFetch('/dashboard/overview?source=scan', { silent: true }),
+      apiFetch('/audit/logs?source=scan&limit=5', { silent: true })
+    ]);
+    const scope = document.getElementById('lab-scope');
+    if (scope) scope.textContent = `隔离靶场 · ${overview.total_scans || 0} 条 Prompt 验证记录 · 拦截 ${overview.blocked || 0} 条`;
+    const tbody = document.getElementById('lab-recent');
+    if (!tbody) return;
+    const items = logs.items || [];
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="table-empty">还没有 Prompt 验证记录。打开 Prompt 验证，跑一次测试即可看到结果。</td></tr>';
+      return;
+    }
+    tbody.innerHTML = items.map(function (log) {
+      const risk = Math.round((log.final_risk || 0) * 100);
+      const action = String(log.action || 'ALLOW').toUpperCase();
+      const cls = action === 'BLOCK' ? 'badge-block' : action === 'REVIEW' ? 'badge-review' : 'badge-allow';
+      const dt = log.created_at ? new Date(log.created_at) : null;
+      const dateStr = dt && !isNaN(dt) ? dt.toLocaleDateString('zh-CN') : '-';
+      const timeOnly = dt && !isNaN(dt) ? dt.toLocaleTimeString('zh-CN', { hour12: false }) : '';
+      return `<tr><td class="text-muted text-xs"><div>${dateStr}</div><div style="font-size:10px;">${timeOnly}</div></td><td class="truncate" style="max-width:360px;">${formatPromptDisplay(log.prompt)}</td><td>${risk}%</td><td><span class="badge ${cls}">${escapeHtml(action)}</span></td></tr>`;
+    }).join('');
+  } catch (_) {
+    const tbody = document.getElementById('lab-recent');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="table-empty">验证记录加载失败，请稍后刷新。</td></tr>';
+  }
+}
+
 // ═══════════════════════════════════════════════ Navigation
+// hash 与页面映射：rag-test 复用 page-rag，但强制测试模式
+function _resolveHashTarget(hash) {
+  var value = (hash || '').replace('#', '');
+  if (value === 'rag-test') return { page: 'rag', ragMode: 'test' };
+  if (value === 'rag') return { page: 'rag', ragMode: 'prod' };
+  return { page: value, ragMode: undefined };
+}
+
 // 切页公共逻辑：高亮 nav、切换 page、按需加载、焦点转移到 h2（P3⑪ 无障碍）
-function _switchToPage(page) {
-  const navItem = document.querySelector('.nav-item[data-page="' + page + '"]');
+function _switchToPage(page, ragMode) {
+  const notifPanel = document.getElementById('notif-panel');
+  if (notifPanel) notifPanel.classList.add('hidden');
+  // 功能开关关闭的页面已被 applyFeatureVisibility 隐藏：直接跳回总览，
+  // 避免通过地址栏 #evaluation 之类的深链触发一整轮 404 请求。
+  const guarded = document.getElementById('page-' + page);
+  if (guarded && guarded.style.display === 'none' && page !== 'dashboard') {
+    return _switchToPage('dashboard');
+  }
+  if (page === 'rag') {
+    if (ragMode === 'prod' || ragMode === 'test') _ragMode = ragMode;
+    else {
+      var activeRagNav = document.querySelector('.nav-item[data-page="rag"].active');
+      if (activeRagNav && activeRagNav.dataset.ragMode) _ragMode = activeRagNav.dataset.ragMode;
+    }
+  }
+  var navSelector = '.nav-item[data-page="' + page + '"]';
+  if (page === 'rag') navSelector = '.nav-item[data-page="rag"][data-rag-mode="' + _ragMode + '"]';
+  // 四类验证统一由「攻击验证」入口承载，子页面不再各自占一个侧边栏项
+  if (['scan', 'agent', 'mcp'].indexOf(page) !== -1 || (page === 'rag' && _ragMode === 'test')) {
+    navSelector = '.nav-item[data-page="lab"]';
+  }
+  var navItem = document.querySelector(navSelector) || document.querySelector('.nav-item[data-page="' + page + '"]');
   if (!navItem) return;
   document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
   navItem.classList.add('active');
@@ -865,29 +1106,211 @@ function _switchToPage(page) {
   const pageEl = document.getElementById('page-' + page);
   if (!pageEl) return;
   pageEl.classList.add('active');
+  ensureLabContextBar(page);
   // 焦点转移到 section-header h2（键盘用户切页后无需重新 Tab 全程）
   const h2 = pageEl.querySelector('.section-header h2');
   if (h2) { h2.setAttribute('tabindex', '-1'); h2.focus({ preventScroll: false }); h2.addEventListener('blur', () => h2.removeAttribute('tabindex'), { once: true }); }
-  const loaders = { dashboard: loadDashboard, audit: loadAuditLogs, evaluation: loadEvalHistory, rag: () => { loadRagStats(); loadRagDocuments(); loadRagSourceManager(); }, agent: () => { _initAgentPage(); initModelSelector('agent'); }, trends: loadTrends, monitor: () => {}, settings: loadSettings, rules: loadRules, llm: () => { _initLLMPage(); }, mcp: loadMcp };
+  const loaders = { dashboard: loadDashboard, gateway: loadGatewayPage, lab: loadLabPage, audit: loadAuditLogs, evaluation: loadEvalHistory, rag: () => { updateRagModeUI(); loadRagStats(); loadRagDocuments(); loadRagSourceManager(); }, agent: () => { _initAgentPage(); initModelSelector('agent'); }, trends: loadTrends, monitor: () => { applyWsSourceFilter(); }, settings: loadSettings, rules: loadRules, llm: () => { _initLLMPage(); }, mcp: loadMcp };
   if (loaders[page]) loaders[page]();
   // 初始化模型选择器（scan/agent 页面）
   if (page === 'scan') initModelSelector('scan');
 }
 document.querySelectorAll('.nav-item[data-page]').forEach(item => {
   item.addEventListener('click', () => {
-    window.location.hash = item.dataset.page;
-    _switchToPage(item.dataset.page);
+    const targetPage = item.dataset.page;
+    const targetRagMode = item.dataset.ragMode || undefined;
+    window.location.hash = (targetPage === 'rag' && targetRagMode === 'test') ? 'rag-test' : targetPage;
+    _switchToPage(targetPage, targetRagMode);
+    if (window.innerWidth <= 820) document.body.classList.remove('sidebar-mobile-open');
   });
 });
 
 window.addEventListener('hashchange', () => {
-  const page = window.location.hash.replace('#', '');
-  if (!page) return;
-  const navItem = document.querySelector('.nav-item[data-page="' + page + '"]');
-  if (navItem && !navItem.classList.contains('active')) {
-    _switchToPage(page);
-  }
+  const target = _resolveHashTarget(window.location.hash);
+  if (!target.page) return;
+  const pageEl = document.getElementById('page-' + target.page);
+  const needsSwitch = !pageEl || !pageEl.classList.contains('active') ||
+    (target.page === 'rag' && target.ragMode && _ragMode !== target.ragMode);
+  if (needsSwitch) _switchToPage(target.page, target.ragMode);
 });
+
+// 侧边栏收起 / 展开
+function toggleSidebar() {
+  if (window.innerWidth <= 820) {
+    document.body.classList.toggle('sidebar-mobile-open');
+  } else {
+    document.body.classList.toggle('sidebar-collapsed');
+  }
+}
+
+// 顶栏全局搜索：命令面板（⌘K / Ctrl+K 打开，↑↓ 选择，Enter 跳转，Esc 关闭）
+(function initGlobalSearch() {
+  const input = document.getElementById('global-search');
+  if (!input) return;
+  const wrap = input.closest('.topbar-search') || input.parentElement;
+  let panel = null;
+  let items = [];
+  let active = -1;
+
+  const ICON_THEME = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4.5"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>';
+
+  function navEntries() {
+    const seen = {};
+    const out = [];
+    document.querySelectorAll('.nav-item[data-page]').forEach(function (el) {
+      if (el.dataset.featureHidden === '1') return;
+      const iconEl = el.querySelector('.icon');
+      let label = '';
+      el.childNodes.forEach(function (n) {
+        if (n.nodeType === 1 && n.classList.contains('nav-badge')) return;
+        if (n === iconEl) return;
+        label += n.textContent;
+      });
+      label = (label || el.dataset.tooltip || '').trim();
+      if (!label) return;
+      const key = el.dataset.page + '|' + label;
+      if (seen[key]) return;
+      seen[key] = 1;
+      out.push({
+        label: label,
+        page: el.dataset.page,
+        ragMode: el.dataset.ragMode || '',
+        icon: iconEl ? iconEl.innerHTML : ''
+      });
+    });
+    return out;
+  }
+
+  function closePanel() {
+    if (panel) { panel.remove(); panel = null; }
+    items = [];
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+  }
+
+  function place() {
+    if (!panel) return;
+    const r = wrap.getBoundingClientRect();
+    const w = 360;
+    panel.style.top = Math.round(r.bottom + 6) + 'px';
+    panel.style.left = Math.round(Math.max(8, Math.min(r.left, window.innerWidth - w - 8))) + 'px';
+  }
+
+  function paintActive() {
+    if (!panel) return;
+    panel.querySelectorAll('.cmdk-item').forEach(function (n) {
+      n.setAttribute('aria-selected', Number(n.dataset.idx) === active ? 'true' : 'false');
+    });
+    const cur = panel.querySelector('.cmdk-item[aria-selected="true"]');
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }
+
+  function render(query) {
+    const q = (query || '').trim().toLowerCase();
+    const all = navEntries();
+    const matched = q ? all.filter(function (x) { return x.label.toLowerCase().indexOf(q) !== -1; }) : all;
+    const extra = q ? [] : [{ label: '切换主题', action: 'theme', icon: ICON_THEME }];
+
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.className = 'cmdk-panel';
+      panel.id = 'cmdk-panel';
+      panel.setAttribute('role', 'listbox');
+      document.body.appendChild(panel);
+      input.setAttribute('role', 'combobox');
+      input.setAttribute('aria-expanded', 'true');
+      input.setAttribute('aria-controls', 'cmdk-panel');
+      input.setAttribute('autocomplete', 'off');
+    }
+    place();
+
+    items = matched.concat(extra);
+    active = items.length ? 0 : -1;
+
+    if (!items.length) {
+      panel.innerHTML = '<div class="cmdk-empty">没有匹配的功能或页面</div>';
+      return;
+    }
+
+    let html = '';
+    if (matched.length) {
+      html += '<div class="cmdk-group">页面</div>';
+      html += matched.map(function (x, i) {
+        return '<div class="cmdk-item" role="option" data-idx="' + i + '" aria-selected="' + (i === active) + '">' +
+          '<span class="cmdk-icon">' + (x.icon || '') + '</span><span>' + x.label + '</span></div>';
+      }).join('');
+    }
+    if (extra.length) {
+      html += '<div class="cmdk-group">操作</div>';
+      html += extra.map(function (x, i) {
+        const idx = matched.length + i;
+        return '<div class="cmdk-item" role="option" data-idx="' + idx + '" aria-selected="false">' +
+          '<span class="cmdk-icon">' + (x.icon || '') + '</span><span>' + x.label + '</span></div>';
+      }).join('');
+    }
+    html += '<div class="cmdk-hint"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>';
+    panel.innerHTML = html;
+  }
+
+  function run(idx) {
+    const it = items[idx];
+    if (!it) return;
+    if (it.action === 'theme') {
+      if (typeof toggleTheme === 'function') toggleTheme();
+    } else if (it.page && typeof _switchToPage === 'function') {
+      _switchToPage(it.page, it.ragMode || undefined);
+    }
+    input.value = '';
+    closePanel();
+    input.blur();
+  }
+
+  input.addEventListener('focus', function () { if (!panel) render(this.value); });
+  input.addEventListener('input', function () { render(this.value); });
+
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      input.value = '';
+      closePanel();
+      this.blur();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!panel) { render(this.value); return; }
+      e.preventDefault();
+      if (!items.length) return;
+      active = e.key === 'ArrowDown'
+        ? (active + 1) % items.length
+        : (active - 1 + items.length) % items.length;
+      paintActive();
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (panel && active >= 0) { e.preventDefault(); run(active); }
+    }
+  });
+
+  document.addEventListener('click', function (e) {
+    if (!panel) return;
+    const hit = e.target.closest ? e.target.closest('.cmdk-item') : null;
+    if (hit && panel.contains(hit)) { run(Number(hit.dataset.idx)); return; }
+    if ((wrap && wrap.contains(e.target)) || panel.contains(e.target)) return;
+    closePanel();
+  });
+
+  window.addEventListener('resize', function () { if (panel) place(); });
+  window.addEventListener('scroll', function () { if (panel) closePanel(); }, true);
+
+  document.addEventListener('keydown', function (e) {
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      input.focus();
+      input.select();
+      render(input.value);
+    }
+  });
+})();
 
 // 初始化时检查 hash（会话验证后由 checkSessionOnLoad 触发加载）
 document.addEventListener('DOMContentLoaded', () => {
@@ -901,11 +1324,18 @@ let chartDaily = null, chartRisk = null, autoRefreshTimer = null;
 async function loadDashboard() {
   const page = document.getElementById('page-dashboard');
   if (!page || !page.classList.contains('active')) return;
+  const sourceEl = document.getElementById('dash-source-filter');
+  if (sourceEl) sourceEl.value = _scopeSource;
+  const source = _scopeSource;
   try {
-    const data = await apiFetch('/dashboard/overview', { silent: true });
+    const data = await apiFetch('/dashboard/overview?source=' + encodeURIComponent(source), { silent: true });
     renderDashboardStats(data);
     renderTopRules(data.top_rules || []);
     renderDashboardCharts(data);
+    const scope = document.getElementById('dash-scope-label');
+    if (scope) scope.textContent = (data.source_label || scopeLabel(source)) + ' · 近 7 天';
+    const auditLink = document.getElementById('dash-audit-link');
+    if (auditLink) auditLink.href = pageUrl('audit', source);
   } catch (e) {
     renderDashboardStats(null);
     renderTopRules([]);
@@ -913,6 +1343,443 @@ async function loadDashboard() {
   }
   // 首次加载也拉取最近扫描记录（之前仅在 scan 成功后加载，导致默认空表）
   loadRecentScans();
+  loadDashboardRecent();
+  loadSetupStatus();
+}
+
+async function loadSetupStatus() {
+  const box = document.getElementById('setup-checklist');
+  if (!box) return;
+  try {
+    const data = await apiFetch('/dashboard/setup', { silent: true });
+    if (data.ready || localStorage.getItem('aegis_setup_dismissed') === '1') {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const pct = Math.round((data.completed / Math.max(1, data.total)) * 100);
+    box.innerHTML = `
+      <div class="setup-head">
+        <div><h3>${data.ready ? '✓ 生产接入已就绪' : '开始接入：把业务应用接到防护网关'}</h3><p>${data.ready ? '关键路径已完成，下面可继续保持监控。' : '按顺序完成以下步骤；全部完成后可以隐藏此卡片。'}</p></div>
+        <div class="flex gap-8">
+          <span class="text-muted text-xs" style="align-self:center;">${data.completed}/${data.total}</span>
+          <button class="btn btn-outline btn-xs" onclick="dismissSetupChecklist()">隐藏</button>
+        </div>
+      </div>
+      <div class="setup-progress"><span style="width:${pct}%"></span></div>
+      <div class="setup-steps">
+        ${(data.steps || []).map(function (step, index) {
+          return `<div class="setup-step ${step.done ? 'done' : ''}">
+            <span class="setup-dot">${step.done ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>' : index + 1}</span>
+            <div class="setup-step-body">
+              <div class="setup-step-title">${escapeHtml(step.label)}</div>
+              <div class="setup-step-desc">${escapeHtml(step.description)}</div>
+              ${step.done ? '' : `<button class="setup-step-action" onclick="openSetupStep('${escapeHtml(step.key)}', '${escapeHtml(step.page)}')">${escapeHtml(step.action)} →</button>`}
+            </div>
+          </div>`;
+        }).join('')}
+      </div>`;
+  } catch (_) {
+    box.classList.add('hidden');
+  }
+}
+
+function dismissSetupChecklist() {
+  localStorage.setItem('aegis_setup_dismissed', '1');
+  const box = document.getElementById('setup-checklist');
+  if (box) box.classList.add('hidden');
+}
+
+function openSetupStep(stepKey, page) {
+  if (stepKey === 'api_key' || page === 'settings') {
+    openApiKeySettings();
+    return;
+  }
+  if (page === 'lab') {
+    _switchToPage('lab');
+    return;
+  }
+  _switchToPage(page || 'dashboard');
+}
+
+// ═══════════════════════════════════════════════ 通知中心
+async function loadNotifications() {
+  const badge = document.getElementById('notif-badge');
+  const list = document.getElementById('notif-list');
+  if (!badge || !list) return;
+  try {
+    const data = await apiFetch('/dashboard/notifications', { silent: true });
+    const count = Number(data.count) || 0;
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.classList.toggle('hidden', count === 0);
+    const items = data.items || [];
+    list.innerHTML = items.map(function (item) {
+      return `<div class="notif-item ${escapeHtml(item.level || 'info')}">
+        <span class="dot"></span>
+        <div style="min-width:0;">
+          <div class="notif-item-title">${escapeHtml(item.title || '')}</div>
+          <div class="notif-item-desc">${escapeHtml(item.description || '')}</div>
+          <a href="#" onclick="event.preventDefault();openNotification('${escapeHtml(item.id || '')}','${escapeHtml(item.page || 'dashboard')}')">${escapeHtml(item.action || '查看')} →</a>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (_) {
+    list.innerHTML = '<div class="text-muted text-xs">通知加载失败</div>';
+  }
+}
+
+function toggleNotifications(event) {
+  if (event) event.stopPropagation();
+  const panel = document.getElementById('notif-panel');
+  if (!panel) return;
+  panel.classList.toggle('hidden');
+  if (!panel.classList.contains('hidden')) loadNotifications();
+}
+
+function openNotification(id, page) {
+  document.getElementById('notif-panel').classList.add('hidden');
+  if (id === 'api_key_missing') { openApiKeySettings(); return; }
+  if (id === 'recent_gateway_blocks') { openScopedAudit('gateway'); return; }
+  if (id === 'pending_reviews') { openScopedAudit('all'); return; }
+  if (page === 'llm') { _switchToPage('llm'); return; }
+  if (page === 'gateway') { _switchToPage('gateway'); return; }
+  _switchToPage(page || 'dashboard');
+}
+
+document.addEventListener('click', function (event) {
+  const wrap = document.getElementById('notif-wrap');
+  if (wrap && !wrap.contains(event.target)) {
+    const panel = document.getElementById('notif-panel');
+    if (panel) panel.classList.add('hidden');
+  }
+});
+
+function onDashboardSourceChange() {
+  const sourceEl = document.getElementById('dash-source-filter');
+  setScopeSource(sourceEl ? sourceEl.value : 'all');
+  loadDashboard();
+  loadDashboardRecent();
+  if (typeof loadNotifications === 'function') loadNotifications();
+}
+
+async function loadDashboardRecent() {
+  const tbody = document.getElementById('dash-recent');
+  if (!tbody) return;
+  const source = _scopeSource;
+  try {
+    const data = await apiFetch('/audit/logs?limit=5&offset=0&source=' + encodeURIComponent(source), { silent: true });
+    const items = data.items || [];
+    if (!items.length) {
+      const emptyMsg = source === 'gateway'
+        ? '还没有生产流量。把业务应用的 Base URL 指向「防护网关」后，这里会显示真实请求。'
+        : source === 'scan'
+          ? '还没有扫描接口事件。到「Prompt 验证」手动发起一次检测后这里会显示记录。'
+          : '暂无扫描记录，发起一次安全扫描后这里会显示最新事件。';
+      tbody.innerHTML = '<tr><td colspan="4" class="table-empty">' + emptyMsg + '</td></tr>';
+      return;
+    }
+    tbody.innerHTML = items.map(log => {
+      const action = (log.action || 'ALLOW').toUpperCase();
+      const cls = action === 'BLOCK' ? 'badge-block' : action === 'REVIEW' ? 'badge-review' : 'badge-allow';
+      const risk = Math.round((safe(log.final_risk) || 0) * 100);
+      const prompt = (log.prompt || '').replace(/\s+/g, ' ').trim();
+      const preview = prompt.length > 56 ? prompt.slice(0, 56) + '…' : (prompt || '（空 Prompt）');
+      return `<tr>
+        <td><div class="event-cell"><span class="event-id">#${log.id}</span>${auditSourceBadge(log.source, log.source_label)}<span class="event-prompt" title="${escapeAttr(prompt)}">${escapeHtml(preview)}</span></div></td>
+        <td style="font-size:11px;color:var(--text-muted);white-space:nowrap;">${formatTime(log.created_at)}</td>
+        <td><span class="risk-text ${risk >= 70 ? 'high' : risk >= 40 ? 'medium' : 'low'}">${risk}%</span></td>
+        <td><span class="badge ${cls}">${escapeHtml(action)}</span></td>
+      </tr>`;
+    }).join('');
+  } catch (_) {
+    tbody.innerHTML = '<tr><td colspan="4" class="table-empty">最近事件加载失败，请稍后刷新。</td></tr>';
+  }
+}
+
+// ═══════════════════════════════════════════════ 防护网关（生产平面）
+var _gatewayStatus = null;
+var _gatewaySampleKey = '';
+var _gatewaySampleLang = 'python';
+var _gatewayKeyCount = null;
+
+function gatewayBaseUrl(status) {
+  if (!status) return window.location.origin + '/v1';
+  let base = String(status.public_base_url || '').trim();
+  if (!base) {
+    base = window.location.origin + String(status.endpoint || '/v1/chat/completions').replace('/chat/completions', '');
+  }
+  base = base.replace(/\/+$/, '');
+  if (!/\/v1(?:\/|$)/.test(base)) base += '/v1';
+  return base;
+}
+
+function updateGatewayReadiness(configured, keyCount) {
+  const el = document.getElementById('gw-readiness');
+  if (!el) return;
+  if (configured && (keyCount === null || keyCount > 0)) {
+    el.textContent = '已就绪';
+    el.className = 'badge badge-allow';
+  } else if (configured) {
+    el.textContent = '待生成 Key';
+    el.className = 'badge badge-review';
+  } else {
+    el.textContent = '待配置上游';
+    el.className = 'badge badge-block';
+  }
+  const testBtn = document.getElementById('gw-test-btn');
+  if (testBtn) {
+    testBtn.disabled = !configured;
+    testBtn.title = configured ? '通过网关发送一条最小测试请求' : '请先配置上游模型';
+  }
+}
+
+async function loadGatewayPage() {
+  const statusEl = document.getElementById('gw-runtime-list');
+  if (!statusEl) return;
+  let status = null;
+  try {
+    status = await apiFetch('/gateway/status', { silent: true });
+  } catch (e) {
+    statusEl.innerHTML = '<div><span>网关状态</span><span class="status-pill off">不可用</span></div>';
+    return;
+  }
+  _gatewayStatus = status;
+
+  let keyCount = null;
+  if (_currentUser && _currentUser.role === 'admin') {
+    try {
+      const keys = await apiFetch('/auth/keys', { silent: true });
+      keyCount = (keys.keys || []).filter(function (k) {
+        const scopes = String(k.scopes || 'gateway').split(',').map(s => s.trim());
+        if (scopes.indexOf('gateway') < 0) return false;
+        return !k.expires_at || new Date(k.expires_at) > new Date();
+      }).length;
+    } catch (_) {}
+  }
+  _gatewayKeyCount = keyCount;
+  updateGatewayReadiness(!!status.upstream_configured, keyCount);
+
+  const baseUrl = gatewayBaseUrl(status);
+  const baseInput = document.getElementById('gw-base-url');
+  if (baseInput) baseInput.value = baseUrl;
+
+  const badge = document.getElementById('gw-upstream-badge');
+  const configured = !!status.upstream_configured;
+  if (badge) {
+    badge.textContent = configured ? '上游已就绪' : '上游未配置';
+    badge.className = 'panel-meta' + (configured ? '' : ' text-danger');
+  }
+  const rows = [
+    ['上游模型', configured ? `${escapeHtml(status.upstream_model || '-')} · ${escapeHtml(status.upstream_provider || '-')}` : '未配置'],
+    ['输入扫描', status.scan_input ? '开启' : '关闭'],
+    ['输出扫描', status.scan_output ? '开启' : '关闭'],
+    ['流式缓冲', status.buffer_stream ? '开启（整段扫描后下发）' : '关闭（仅输入防护）'],
+    ['REVIEW 处置', status.review_action === 'allow' ? '放行' : '拦截'],
+    ['LLM Judge', status.llm_judge ? '开启' : '关闭'],
+    ['审计写入', status.audit ? '开启' : '关闭'],
+    ['上游超时', `${status.timeout_seconds || '-'} 秒`],
+  ];
+  statusEl.innerHTML = rows.map(function (row) {
+    return '<div><span>' + row[0] + '</span><span class="text-secondary text-xs">' + row[1] + '</span></div>';
+  }).join('');
+
+  if (!configured && status.upstream_error) {
+    statusEl.insertAdjacentHTML('beforeend',
+      '<div style="display:block;padding-top:8px;color:var(--warning);font-size:11.5px;line-height:1.5;">' +
+      escapeHtml(status.upstream_error) +
+      ' <button class="btn btn-outline btn-xs" onclick="_switchToPage(\'llm\')">去配置</button></div>');
+  }
+
+  renderGatewaySample();
+  loadGatewayStats();
+  loadGatewayRecent();
+}
+
+function renderGatewaySample() {
+  const pre = document.getElementById('gw-code-sample');
+  if (!pre || !_gatewayStatus) return;
+  const base = gatewayBaseUrl(_gatewayStatus);
+  const key = _gatewaySampleKey || 'ak-你的-Aegis-API-Key';
+  const model = _gatewayStatus.upstream_model || 'your-upstream-model';
+  const lang = _gatewaySampleLang;
+  let code = '';
+  if (lang === 'node') {
+    code = 'const OpenAI = require("openai");\n\n' +
+      'const client = new OpenAI({\n' +
+      '  baseURL: "' + base + '",\n' +
+      '  apiKey: "' + key + '",\n' +
+      '});\n\n' +
+      'const resp = await client.chat.completions.create({\n' +
+      '  model: "' + model + '",\n' +
+      '  messages: [{ role: "user", content: "你好" }],\n' +
+      '});\nconsole.log(resp.choices[0].message.content);';
+  } else if (lang === 'curl') {
+    code = 'curl -X POST "' + base + '/chat/completions" \\\n' +
+      '  -H "Authorization: Bearer ' + key + '" \\\n' +
+      '  -H "Content-Type: application/json" \\\n' +
+      '  -d \'{"model":"' + model + '","messages":[{"role":"user","content":"你好"}]}\'';
+  } else {
+    code = 'from openai import OpenAI\n\n' +
+      'client = OpenAI(\n' +
+      '    base_url="' + base + '",\n' +
+      '    api_key="' + key + '",\n' +
+      ')\n\n' +
+      'resp = client.chat.completions.create(\n' +
+      '    model="' + model + '",\n' +
+      '    messages=[{"role": "user", "content": "你好"}],\n' +
+      ')\nprint(resp.choices[0].message.content)';
+  }
+  pre.textContent = code;
+}
+
+function switchGatewaySample(lang) {
+  _gatewaySampleLang = lang;
+  document.querySelectorAll('.gateway-sample-tab').forEach(function (btn) {
+    btn.classList.toggle('active', btn.dataset.lang === lang);
+  });
+  renderGatewaySample();
+}
+
+async function generateGatewayKey() {
+  if (!_currentUser || _currentUser.role !== 'admin') {
+    return showToast('仅管理员可以生成 API Key', 'warning');
+  }
+  const labelEl = document.getElementById('gw-key-label');
+  const label = (labelEl ? labelEl.value.trim() : '') || 'business-app';
+  const btn = document.getElementById('gw-generate-key-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '生成中...'; }
+  try {
+    const data = await apiFetch('/auth/keys/generate?role=user&label=' + encodeURIComponent(label) + '&environment=prod&scopes=gateway', { method: 'POST' });
+    _gatewaySampleKey = data.api_key;
+    const box = document.getElementById('gw-key-result');
+    if (box) {
+      box.classList.remove('hidden');
+      box.innerHTML = `<div class="gateway-key-box"><strong>新 API Key（明文仅显示一次）</strong>` +
+        `<code id="gw-key-value">${escapeHtml(data.api_key)}</code>` +
+        `<div class="flex gap-8 mt-8"><button class="btn btn-outline btn-xs" onclick="copyToClipboard(document.getElementById('gw-key-value').textContent, '')">复制 Key</button>` +
+        `<span class="text-muted text-xs">${escapeHtml(data.key_id || '')} · 已自动填入示例</span></div></div>`;
+    }
+    renderGatewaySample();
+    _gatewayKeyCount = (_gatewayKeyCount || 0) + 1;
+    updateGatewayReadiness(!!(_gatewayStatus && _gatewayStatus.upstream_configured), _gatewayKeyCount);
+    showSuccess('API Key 已生成，示例已自动填入');
+  } catch (e) {
+    showToast('生成 API Key 失败: ' + (e.message || '未知错误'), 'error', 5000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '生成 Key'; }
+  }
+}
+
+async function testGateway() {
+  if (!_gatewayStatus || !_gatewayStatus.upstream_configured) {
+    return showToast('请先配置上游模型，再发送测试请求', 'warning');
+  }
+  const btn = document.getElementById('gw-test-btn');
+  const result = document.getElementById('gw-test-result');
+  if (btn) { btn.disabled = true; btn.textContent = '测试中...'; }
+  const started = performance.now();
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (_gatewaySampleKey) headers['Authorization'] = 'Bearer ' + _gatewaySampleKey;
+    else if (getToken()) headers['Authorization'] = 'Bearer ' + getToken();
+    const res = await fetch('/v1/chat/completions', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: _gatewayStatus.upstream_model || '',
+        messages: [{ role: 'user', content: '你好，这是一次接入测试。请只回复“ok”。' }],
+        max_tokens: 16,
+      }),
+    });
+    const text = await res.text();
+    let payload = null;
+    try { payload = JSON.parse(text); } catch (_) {}
+    const elapsed = Math.round(performance.now() - started);
+    if (result) {
+      result.classList.remove('hidden');
+      const err = payload && (payload.error && (payload.error.message || payload.error.code) || payload.detail);
+      result.innerHTML = res.ok
+        ? `<div class="gateway-test-ok">✓ 网关请求成功 · HTTP ${res.status} · ${elapsed}ms<br><span class="text-muted">模型：${escapeHtml(_gatewayStatus.upstream_model || '-')}` +
+          `${_gatewaySampleKey ? ' · 认证：API Key' : ' · 认证：当前登录 JWT（生产应用请使用 API Key）'}</span></div>`
+        : `<div class="gateway-test-fail">✕ 网关请求失败 · HTTP ${res.status} · ${elapsed}ms<br>${escapeHtml(String(err || text).slice(0, 300))}</div>`;
+    }
+  } catch (e) {
+    if (result) {
+      result.classList.remove('hidden');
+      result.innerHTML = `<div class="gateway-test-fail">✕ 请求未发出或网络错误：${escapeHtml(e.message || '未知错误')}</div>`;
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '发送测试请求'; }
+  }
+}
+
+async function loadGatewayStats() {
+  const grid = document.getElementById('gw-kpi-grid');
+  if (!grid) return;
+  try {
+    const data = await apiFetch('/dashboard/overview?source=gateway', { silent: true });
+    grid.innerHTML = `
+      <div class="stat-card"><div class="label">生产请求</div><div class="value">${data.total_scans ?? 0}</div><div class="sub">近 7 天</div></div>
+      <div class="stat-card"><div class="label">已拦截</div><div class="value" style="color:var(--danger);">${data.blocked ?? 0}</div><div class="sub">拦截率 ${data.block_rate ?? 0}%</div></div>
+      <div class="stat-card"><div class="label">安全放行</div><div class="value" style="color:var(--success);">${data.allowed ?? 0}</div><div class="sub">规则判断通过</div></div>
+      <div class="stat-card"><div class="label">待审核</div><div class="value" style="color:var(--warning);">${data.audit_pending ?? 0}</div><div class="sub">需要人工确认</div></div>`;
+  } catch (_) {
+    grid.innerHTML = '<div class="stat-card"><div class="label">生产请求</div><div class="value">-</div><div class="sub">加载失败</div></div>';
+  }
+}
+
+async function loadGatewayRecent() {
+  const tbody = document.getElementById('gw-recent');
+  if (!tbody) return;
+  try {
+    const data = await apiFetch('/audit/logs?source=gateway&limit=8&offset=0', { silent: true });
+    const items = data.items || [];
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="table-empty">还没有生产流量。把业务应用的 Base URL 指向本网关后，拦截与放行记录会显示在这里。<br><button class="btn btn-outline btn-xs mt-8" onclick="_switchToPage(\'llm\')">先配置上游模型</button></td></tr>';
+      return;
+    }
+    tbody.innerHTML = items.map(function (log) {
+      const action = (log.action || 'ALLOW').toUpperCase();
+      const cls = action === 'BLOCK' ? 'badge-block' : action === 'REVIEW' ? 'badge-review' : 'badge-allow';
+      const risk = Math.round((safe(log.final_risk) || 0) * 100);
+      const prompt = (log.prompt || '').replace(/\s+/g, ' ').trim();
+      const preview = prompt.length > 64 ? prompt.slice(0, 64) + '…' : (prompt || '（空 Prompt）');
+      return `<tr>
+        <td style="font-size:11px;color:var(--text-muted);white-space:nowrap;">${formatTime(log.created_at)}</td>
+        <td><div class="event-cell"><span class="event-id">#${log.id}</span><span class="event-prompt" title="${escapeAttr(prompt)}">${escapeHtml(preview)}</span></div></td>
+        <td><span class="risk-text ${risk >= 70 ? 'high' : risk >= 40 ? 'medium' : 'low'}">${risk}%</span></td>
+        <td><span class="badge ${cls}">${escapeHtml(action)}</span></td>
+        <td class="text-muted text-xs">${log.latency_ms ?? '-'} ms</td>
+      </tr>`;
+    }).join('');
+  } catch (_) {
+    tbody.innerHTML = '<tr><td colspan="5" class="table-empty">生产事件加载失败，请稍后刷新。</td></tr>';
+  }
+}
+
+function copyGatewayBaseUrl() {
+  const input = document.getElementById('gw-base-url');
+  if (input) copyToClipboard(input.value, '');
+}
+
+function copyGatewaySample() {
+  const pre = document.getElementById('gw-code-sample');
+  if (pre) copyToClipboard(pre.textContent, '');
+}
+
+function openScopedAudit(source) {
+  setScopeSource(source || _scopeSource);
+  _switchToPage('audit');
+  if (typeof loadAuditLogs === 'function') loadAuditLogs();
+}
+
+function openGatewayAudit() {
+  openScopedAudit('gateway');
+}
+
+function openApiKeySettings() {
+  _switchToPage('settings');
+  if (typeof switchSettingsTab === 'function') switchSettingsTab('apikeys');
 }
 
 function renderDashboardCharts(data) {
@@ -930,11 +1797,11 @@ function toggleAutoRefresh() {
   const btn = document.getElementById('dash-auto-refresh');
   if (autoRefreshTimer) {
     clearInterval(autoRefreshTimer); autoRefreshTimer = null;
-    btn.textContent = '▶ 自动刷新'; btn.setAttribute('data-tooltip', '开启 30s 自动刷新');
+    btn.textContent = '自动刷新'; btn.setAttribute('data-tooltip', '开启 30s 自动刷新');
     showToast('自动刷新已关闭', 'info', 2000);
   } else {
     autoRefreshTimer = setInterval(loadDashboard, 30000);
-    btn.textContent = '⏸ 停止自动刷新'; btn.setAttribute('data-tooltip', '每 30s 自动刷新');
+    btn.textContent = '停止自动刷新'; btn.setAttribute('data-tooltip', '每 30s 自动刷新');
     showToast('自动刷新已开启 (30s)', 'success', 2000);
   }
 }
@@ -945,19 +1812,58 @@ function renderDashboardStats(data) {
   // 修复：Dashboard「待审核」应展示仍需人工审核的数量（audit_pending），
   // 而非 REVIEW 总数（reviewed，含已审核），否则审核后数字不变，看起来更新不及时
   const auditPending = data ? (data.audit_pending ?? 0) : 0;
+  const allowed = data ? (data.allowed ?? 0) : 0;
   const avgLatency = data ? (data.avg_latency_ms ?? 0) : 0;
   const blockRate = data ? (data.block_rate ?? 0) : 0;
+  const icon = {
+    scan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+    block: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-3 7.4-7 8.8C8 18.4 5 15.4 5 11V6l7-3z"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/></svg>',
+    pending: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.2"/><path d="M12 7v5l3.2 2"/></svg>',
+    allow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.2"/><path d="M8.5 12.2l2.3 2.3 4.8-5"/></svg>',
+    latency: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg>',
+  };
   document.getElementById('dash-stats').innerHTML = `
-    <div class="stat-card"><div class="label">总扫描数</div><div class="value">${total}</div><div class="sub">近 7 天</div></div>
-    <div class="stat-card"><div class="label">拦截数</div><div class="value" style="color:var(--danger);">${blocked}</div><div class="sub">拦截率 ${blockRate}%</div></div>
-    <div class="stat-card"><div class="label">待审核</div><div class="value" style="color:var(--warning);">${auditPending}</div></div>
-    <div class="stat-card"><div class="label">平均延迟</div><div class="value" style="font-size:20px;">${avgLatency} ms</div></div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">活跃扫描</span><span class="kpi-icon primary">${icon.scan}</span></div>
+      <div class="value">${total}</div>
+      <div class="sub"><span class="status-dot primary"></span>近 7 天累计</div>
+    </div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">拦截处置</span><span class="kpi-icon danger">${icon.block}</span></div>
+      <div class="value">${blocked}</div>
+      <div class="sub"><span class="status-dot danger"></span>拦截率 ${blockRate}%</div>
+    </div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">待审核</span><span class="kpi-icon warning">${icon.pending}</span></div>
+      <div class="value">${auditPending}</div>
+      <div class="sub"><span class="status-dot warning"></span>需要人工确认</div>
+    </div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">安全放行</span><span class="kpi-icon success">${icon.allow}</span></div>
+      <div class="value">${allowed}</div>
+      <div class="sub"><span class="status-dot success"></span>规则判断通过</div>
+    </div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">平均延迟</span><span class="kpi-icon muted">${icon.latency}</span></div>
+      <div class="value kpi-value-sm">${avgLatency}<small>ms</small></div>
+      <div class="sub"><span class="status-dot muted"></span>检测链路耗时</div>
+    </div>
   `;
 }
 
 function renderDailyChart(trend) {
   const canvas = document.getElementById('chart-daily');
   if (!canvas) return;
+  const wrap = canvas.parentElement;
+  const empty = wrap ? wrap.querySelector('.chart-empty') : null;
+  if (empty) empty.remove();
+  const total = trend.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+  if (wrap && total === 0) {
+    const note = document.createElement('div');
+    note.className = 'chart-empty';
+    note.innerHTML = '<span class="chart-empty-icon">◌</span><strong>暂无扫描数据</strong><small>发起一次扫描后，趋势会显示在这里</small>';
+    wrap.appendChild(note);
+  }
   const ctx = canvas.getContext('2d');
   if (chartDaily) chartDaily.destroy();
   const cs = getComputedStyle(document.documentElement);
@@ -965,14 +1871,14 @@ function renderDailyChart(trend) {
   const gc = cs.getPropertyValue('--chart-grid').trim();
   chartDaily = new Chart(ctx, {
     type: 'bar', data: { labels: trend.map(t => t.date), datasets: [
-      { label: '总扫描', data: trend.map(t => t.total), backgroundColor: 'rgba(59,130,246,.6)', borderRadius: 5, borderSkipped: false },
-      { label: '拦截', data: trend.map(t => t.blocked), backgroundColor: 'rgba(239,68,68,.6)', borderRadius: 5, borderSkipped: false }
+      { label: '总扫描', data: trend.map(t => t.total), backgroundColor: '#18181b', borderRadius: 4, borderSkipped: false, maxBarThickness: 20 },
+      { label: '拦截', data: trend.map(t => t.blocked), backgroundColor: '#b9b0ff', borderRadius: 4, borderSkipped: false, maxBarThickness: 20 }
     ]},
-    options: { responsive: true, maintainAspectRatio: false, animation: { duration: 600 }, interaction: { intersect: false, mode: 'index' },
-      plugins: { title: { display: true, text: '每日扫描趋势', color: tc, font: { size: 15, weight: '600' }, padding: { bottom: 16 } },
-        legend: { labels: { color: tc, usePointStyle: true, padding: 16, pointStyleWidth: 8 } },
-        tooltip: { backgroundColor: 'rgba(0,0,0,.85)', titleFont: { size: 14 }, bodyFont: { size: 13 }, padding: 12, cornerRadius: 8 } },
-      scales: { x: { ticks: { color: tc, maxRotation: 45 }, grid: { color: gc } }, y: { ticks: { color: tc }, grid: { color: gc }, beginAtZero: true } }
+    options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { intersect: false, mode: 'index' },
+      plugins: { title: { display: false },
+        legend: { labels: { color: tc, usePointStyle: true, padding: 14, pointStyleWidth: 7, font: { size: 10 } } },
+        tooltip: { backgroundColor: '#18181b', titleFont: { size: 11 }, bodyFont: { size: 11 }, padding: 9, cornerRadius: 6 } },
+      scales: { x: { ticks: { color: tc, maxRotation: 0, font: { size: 9.5 } }, grid: { display: false }, border: { display: false } }, y: { ticks: { color: tc, font: { size: 9.5 } }, grid: { color: gc }, border: { display: false }, beginAtZero: true } }
     }
   });
 }
@@ -980,28 +1886,37 @@ function renderDailyChart(trend) {
 function renderRiskChart(dist) {
   const canvas = document.getElementById('chart-risk');
   if (!canvas) return;
+  const empty = document.getElementById('chart-risk-empty');
+  const total = (dist.high || 0) + (dist.medium || 0) + (dist.low || 0);
+  if (!total) {
+    if (chartRisk) { chartRisk.destroy(); chartRisk = null; }
+    canvas.style.display = 'none';
+    if (empty) empty.style.display = 'flex';
+    return;
+  }
+  canvas.style.display = 'block';
+  if (empty) empty.style.display = 'none';
   const ctx = canvas.getContext('2d');
   if (chartRisk) chartRisk.destroy();
-  const total = (dist.high || 0) + (dist.medium || 0) + (dist.low || 0);
   const getPercent = (v) => total ? ((v / total) * 100).toFixed(1) + '%' : '0%';
   const cs = getComputedStyle(document.documentElement);
   const tc = cs.getPropertyValue('--chart-text').trim();
   const bgc = cs.getPropertyValue('--bg-card').trim();
 
   chartRisk = new Chart(ctx, {
-    type: 'doughnut', data: { labels: ['高风险', '中风险', '低风险'], datasets: [{ data: [dist.high || 0, dist.medium || 0, dist.low || 0], backgroundColor: ['#ef4444', '#f59e0b', '#22c55e'], borderColor: bgc, borderWidth: 3, hoverBorderWidth: 4, hoverOffset: 10, borderRadius: 5 }] },
-    options: { responsive: true, maintainAspectRatio: false, cutout: '62%', animation: { animateScale: true, animateRotate: true, duration: 800 },
-      plugins: { title: { display: true, text: '风险分布', color: tc, font: { size: 15, weight: '600' }, padding: { bottom: 16 } },
-        legend: { position: 'bottom', labels: { color: tc, padding: 20, usePointStyle: true, pointStyleWidth: 10, font: { size: 12 },
+    type: 'doughnut', data: { labels: ['高风险', '中风险', '低风险'], datasets: [{ data: [dist.high || 0, dist.medium || 0, dist.low || 0], backgroundColor: ['#f97066', '#fdb022', '#32d583'], borderColor: bgc, borderWidth: 3, hoverBorderWidth: 4, hoverOffset: 6, borderRadius: 4 }] },
+    options: { responsive: true, maintainAspectRatio: false, cutout: '66%', animation: false,
+      plugins: { title: { display: false },
+        legend: { position: 'bottom', labels: { color: tc, padding: 12, usePointStyle: true, pointStyleWidth: 7, font: { size: 9.5 },
           generateLabels: function(chart) { return chart.data.labels.map((label, i) => ({ text: `${label}  ${chart.data.datasets[0].data[i]}  (${getPercent(chart.data.datasets[0].data[i])})`, fillStyle: chart.data.datasets[0].backgroundColor[i], strokeStyle: chart.data.datasets[0].backgroundColor[i], lineWidth: 0, hidden: false, index: i, pointStyle: 'circle', rotation: 0 })); } } },
-        tooltip: { backgroundColor: 'rgba(0,0,0,.85)', titleFont: { size: 14 }, bodyFont: { size: 13 }, padding: 12, cornerRadius: 8, callbacks: { label: function(ctx) { return ` ${ctx.label}: ${ctx.raw} 条 (${getPercent(ctx.raw)})`; } } } } },
-    plugins: [{ id: 'centerText', afterDraw: function(chart) { const { ctx, chartArea: { top, bottom, left, right } } = chart; const cx = (left + right) / 2, cy = (top + bottom) / 2; ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = tc; ctx.font = 'bold 26px "Inter","Segoe UI",system-ui,sans-serif'; ctx.fillText(total, cx, cy - 8); ctx.font = '12px "Inter","Segoe UI",system-ui,sans-serif'; ctx.fillStyle = cs.getPropertyValue('--text-muted').trim(); ctx.fillText('总扫描数', cx, cy + 16); ctx.restore(); } }]
+        tooltip: { backgroundColor: '#18181b', titleFont: { size: 11 }, bodyFont: { size: 11 }, padding: 9, cornerRadius: 6, callbacks: { label: function(ctx) { return ` ${ctx.label}: ${ctx.raw} 条 (${getPercent(ctx.raw)})`; } } } } },
+    plugins: [{ id: 'centerText', afterDraw: function(chart) { const { ctx, chartArea: { top, bottom, left, right } } = chart; const cx = (left + right) / 2, cy = (top + bottom) / 2; ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = tc; ctx.font = '600 24px "Inter","Segoe UI",system-ui,sans-serif'; ctx.fillText(total, cx, cy - 7); ctx.font = '10px "Inter","Segoe UI",system-ui,sans-serif'; ctx.fillStyle = cs.getPropertyValue('--text-muted').trim(); ctx.fillText('总扫描数', cx, cy + 13); ctx.restore(); } }]
   });
 }
 
 function renderTopRules(rules) {
-  if (!rules.length) { document.getElementById('dash-top-rules').innerHTML = '<div class="empty"><div class="icon">📋</div><div class="title">暂无数据</div><div class="desc">开始扫描后将自动记录触发规则</div></div>'; return; }
-  document.getElementById('dash-top-rules').innerHTML = rules.map((r, i) => `<div class="flex-between mb-8" style="padding:6px 0;"><span style="font-size:13px;">${i+1}. ${escapeHtml(r.rule)}</span><span class="badge badge-risk-high">${r.count}次</span></div>`).join('');
+  if (!rules.length) { document.getElementById('dash-top-rules').innerHTML = '<div class="empty compact"><div class="title">暂无数据</div><div class="desc">开始扫描后将自动记录触发规则</div></div>'; return; }
+  document.getElementById('dash-top-rules').innerHTML = rules.map((r, i) => `<div class="rule-row"><span class="rule-index">${String(i + 1).padStart(2, '0')}</span><span class="rule-name">${escapeHtml(r.rule)}</span><span class="rule-count">${r.count}</span></div>`).join('');
 }
 
 // ═══════════════════════════════════════════════ Scan
@@ -1032,7 +1947,7 @@ async function doOutputScan() {
   const output = document.getElementById('scan-output-input').value.trim();
   if (!output) return showToast('请输入要检测的输出文本', 'warning');
   const btn = document.getElementById('scan-output-btn');
-  btn.disabled = true; btn.innerHTML = '<span>⏳</span> 检测中...';
+  btn.disabled = true; btn.innerHTML = '检测中...';
   const resultDiv = document.getElementById('scan-output-result');
   resultDiv.classList.remove('hidden');
   resultDiv.innerHTML = '<div class="text-muted" style="padding:20px;text-align:center;">正在检测输出安全性...</div>';
@@ -1060,7 +1975,7 @@ async function doOutputScan() {
   } catch (e) {
     resultDiv.innerHTML = `<div class="card" style="border-left:3px solid var(--danger);"><strong>检测失败</strong><div class="text-muted mt-8">${escapeHtml(e.message || '未知错误')}</div></div>`;
   } finally {
-    btn.disabled = false; btn.innerHTML = '<span>🛡</span> 输出检测';
+    btn.disabled = false; btn.innerHTML = '输出检测';
   }
 }
 
@@ -1071,7 +1986,7 @@ async function doBatchScan() {
   if (prompts.length === 0) return showToast('请输入至少一条 prompt', 'warning');
   if (prompts.length > 50) return showToast('单次最多 50 条', 'warning');
   const btn = document.getElementById('scan-batch-btn');
-  btn.disabled = true; btn.innerHTML = '<span>⏳</span> 批量扫描中...';
+  btn.disabled = true; btn.innerHTML = '<span></span> 批量扫描中...';
   const resultDiv = document.getElementById('scan-batch-result');
   resultDiv.classList.remove('hidden');
   resultDiv.innerHTML = '<div class="text-muted" style="padding:20px;text-align:center;">正在批量检测 ' + prompts.length + ' 条 prompt...</div>';
@@ -1099,7 +2014,7 @@ async function doBatchScan() {
   } catch (e) {
     resultDiv.innerHTML = `<div class="card" style="border-left:3px solid var(--danger);"><strong>批量扫描失败</strong><div class="text-muted mt-8">${escapeHtml(e.message || '未知错误')}</div></div>`;
   } finally {
-    btn.disabled = false; btn.innerHTML = '<span>📋</span> 批量扫描';
+    btn.disabled = false; btn.innerHTML = '批量扫描';
   }
 }
 
@@ -1118,7 +2033,7 @@ async function doScan() {
   } catch (e) {
     showToast('扫描失败: ' + (e.message || '未知错误'), 'error', 5000);
   }
-  btn.disabled = false; btn.innerHTML = '<span>🔍</span> 扫描检测';
+  btn.disabled = false; btn.innerHTML = '扫描检测';
 }
 
 function doQuickTest() {
@@ -1164,7 +2079,7 @@ function renderScanResult(data) {
 
 async function loadRecentScans() {
   try {
-    const data = await apiFetch('/audit/logs?limit=5');
+    const data = await apiFetch('/audit/logs?limit=5&source=scan');
     const items = data.items || [];
     document.getElementById('scan-recent').innerHTML = items.length ? items.map(log => {
       const cls = log.action === 'BLOCK' ? 'badge-block' : log.action === 'REVIEW' ? 'badge-review' : 'badge-allow';
@@ -1176,53 +2091,81 @@ async function loadRecentScans() {
 }
 
 // ═══════════════════════════════════════════════ Audit
+function onAuditSearchInput() {
+  if (window._auditSearchTimer) clearTimeout(window._auditSearchTimer);
+  window._auditSearchTimer = setTimeout(function () {
+    _pager.audit.page = 0;
+    loadAuditLogs();
+  }, 350);
+}
+
 async function loadAuditLogs() {
   const action = document.getElementById('audit-filter').value;
   const auditStatus = document.getElementById('audit-status-filter').value;
+  const sourceEl = document.getElementById('audit-source-filter');
+  const source = sourceEl ? sourceEl.value : (_scopeSource === 'all' ? '' : _scopeSource);
+  const qEl = document.getElementById('audit-search');
+  const q = qEl ? qEl.value.trim() : '';
   const startDate = document.getElementById('audit-date-start').value;
   const endDate = document.getElementById('audit-date-end').value;
   const p = _pager.audit;
   let url = '/audit/logs?limit=' + p.pageSize + '&offset=' + (p.page * p.pageSize);
   if (action) url += '&action=' + action;
   if (auditStatus) url += '&audit_status=' + auditStatus;
+  if (source) url += '&source=' + encodeURIComponent(source);
+  if (q) url += '&q=' + encodeURIComponent(q);
   if (startDate) url += '&start_date=' + startDate;
   if (endDate) url += '&end_date=' + endDate;
+  const statsUrl = '/audit/stats?days=7' + (source ? '&source=' + encodeURIComponent(source) : '');
   try {
     const [logs, stats] = await Promise.all([
       apiFetch(url, { silent: true }),
-      apiFetch('/audit/stats?days=7', { silent: true })
+      apiFetch(statsUrl, { silent: true })
     ]);
     p.total = logs.total || 0;
-    renderAuditStats(stats);
+    renderAuditStats(stats, q, logs.total);
     renderAuditTable(logs);
     renderPagination('audit-pagination', 'audit');
   } catch (e) {
     document.getElementById('audit-stats').innerHTML = '<div class="empty"><div class="icon">⚠️</div><div class="title">数据加载失败</div><div class="desc">请确认后端服务已启动，点击刷新按钮重试</div></div>';
-    document.getElementById('audit-tbody').innerHTML = '<tr><td colspan="10"><div class="empty"><div class="icon">⚠️</div><div class="title">数据加载失败</div><div class="desc">请确认后端服务已启动，然后点击刷新按钮重试</div></div></td></tr>';
+    document.getElementById('audit-tbody').innerHTML = '<tr><td colspan="10"><div class="empty"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L2.4 18a2 2 0 001.7 3h15.8a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></svg></div><div class="title">数据加载失败</div><div class="desc">请确认后端服务已启动，然后点击刷新按钮重试</div></div></td></tr>';
     document.getElementById('audit-pagination').innerHTML = '';
   }
 }
 
-function onAuditFilterChange() { _pager.audit.page = 0; loadAuditLogs(); }
+function onAuditFilterChange() {
+  _pager.audit.page = 0;
+  const sourceEl = document.getElementById('audit-source-filter');
+  if (sourceEl) setScopeSource(sourceEl.value || 'all');
+  loadAuditLogs();
+}
 
-function renderAuditStats(stats) {
+function renderAuditStats(stats, q, matchedTotal) {
   if (!stats) return;
   document.getElementById('audit-stats').innerHTML = `
     <div class="flex gap-16 flex-wrap" style="align-items:center;">
-      <div><span class="text-muted">近 ${stats.period_days} 天总扫描: </span><strong>${stats.total_scans}</strong></div>
+      <div><span class="text-muted">${escapeHtml(stats.source_label || '全部来源')} · 近 ${stats.period_days} 天: </span><strong>${stats.total_scans}</strong></div>
       <div><span class="text-muted">拦截: </span><strong style="color:var(--danger);">${stats.blocked}</strong></div>
-      <div><span class="text-muted">需审核: </span><strong style="color:var(--warning);">${stats.reviewed}</strong></div>
       <div><span class="text-muted">放行: </span><strong style="color:var(--success);">${stats.allowed}</strong></div>
       <span style="color:var(--border);">|</span>
       <div><span class="text-muted">待审核: </span><strong style="color:var(--warning);">${stats.audit_pending || 0}</strong></div>
       <div><span class="text-muted">已通过: </span><strong style="color:var(--success);">${stats.audit_approved || 0}</strong></div>
       <div><span class="text-muted">已拒绝: </span><strong style="color:var(--danger);">${stats.audit_rejected || 0}</strong></div>
+      ${q ? `<div class="text-muted">搜索“${escapeHtml(q)}”命中 <strong>${matchedTotal || 0}</strong> 条</div>` : ''}
     </div>`;
+}
+
+// 来源徽章：生产、验证、评测和历史未标记一眼区分
+function auditSourceBadge(source, label) {
+  const key = source || 'unknown';
+  const text = label || ({ gateway: '生产网关', scan: '扫描接口', agent: 'Agent 验证', rag: 'RAG 验证', evaluation: '评测', unknown: '未标记' }[key]) || key;
+  const cls = key === 'gateway' ? 'badge-allow' : key === 'scan' ? 'badge-review' : 'badge-encoding';
+  return '<span class="badge ' + cls + '">' + escapeHtml(text) + '</span>';
 }
 
 // 审核状态徽章映射
 function auditStatusBadge(status) {
-  if (status === 'pending') return '<span class="badge badge-review">⏳ 待审核</span>';
+  if (status === 'pending') return '<span class="badge badge-review">待审核</span>';
   if (status === 'approved') return '<span class="badge badge-allow">✓ 已通过</span>';
   if (status === 'rejected') return '<span class="badge badge-block">✕ 已拒绝</span>';
   return '<span class="text-muted text-xs">—</span>';
@@ -1247,7 +2190,7 @@ function renderAuditTable(data) {
   const items = (data && data.items) ? data.items : [];
   const isAdmin = _currentUser && _currentUser.role === 'admin';
   if (!items.length) {
-    document.getElementById('audit-tbody').innerHTML = '<tr><td colspan="10"><div class="empty"><div class="icon">📋</div><div class="title">暂无审计日志</div><div class="desc">开始安全扫描后将在此显示记录</div></div></td></tr>';
+    document.getElementById('audit-tbody').innerHTML = '<tr><td colspan="10"><div class="empty"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6a1 1 0 011 1v1H8V5a1 1 0 011-1z"/><path d="M8 6H6a2 2 0 00-2 2v11a2 2 0 002 2h12a2 2 0 002-2V8a2 2 0 00-2-2h-2"/><path d="M8 11h8M8 15h5"/></svg></div><div class="title">当前筛选下暂无审计日志</div><div class="desc">调整来源、关键词、操作或时间筛选，或去攻击验证跑一次测试</div><button class="btn btn-outline btn-xs mt-8" onclick="_switchToPage(\'lab\')">打开攻击验证</button></div></td></tr>';
   } else {
     document.getElementById('audit-tbody').innerHTML = items.map(log => {
       const badgeCls = log.action === 'BLOCK' ? 'badge-block' : log.action === 'REVIEW' ? 'badge-review' : 'badge-allow';
@@ -1255,22 +2198,24 @@ function renderAuditTable(data) {
       const riskPct = ((log.final_risk || 0) * 100).toFixed(0);
       const rulePct = ((log.rule_risk || 0) * 100).toFixed(0);
       const llmPct = ((log.llm_risk || 0) * 100).toFixed(0);
-      const timeStr = log.created_at ? new Date(log.created_at).toLocaleString('zh-CN') : '-';
+      const dt = log.created_at ? new Date(log.created_at) : null;
+      const dateStr = dt && !isNaN(dt) ? dt.toLocaleDateString('zh-CN') : '-';
+      const timeOnly = dt && !isNaN(dt) ? dt.toLocaleTimeString('zh-CN', { hour12: false }) : '';
       // 操作列：详情按钮 + （待审核且为管理员）审核按钮
       let ops = `<button class="btn btn-outline btn-xs" onclick="viewAuditDetail(${log.id})">详情</button>`;
       if (isAdmin && log.audit_status === 'pending') {
         ops += ` <button class="btn btn-primary btn-xs" onclick="openAuditReviewModal(${log.id})">审核</button>`;
       }
       return `<tr>
-        <td style="color:var(--text-muted);">#${log.id}</td>
-        <td style="font-size:11px;color:var(--text-muted);white-space:nowrap;">${timeStr}</td>
-        <td class="truncate" style="max-width:250px;">${formatPromptDisplay(log.prompt)}</td>
-        <td>${rulePct}%</td>
-        <td>${llmPct}%</td>
+        <td class="audit-col-id" style="color:var(--text-muted);">#${log.id}</td>
+        <td style="font-size:11px;color:var(--text-muted);white-space:nowrap;"><div>${dateStr}</div><div style="font-size:10px;">${timeOnly}</div></td>
+        <td class="truncate" style="max-width:280px;"><div class="event-cell">${auditSourceBadge(log.source, log.source_label)}<span class="event-prompt" title="${escapeAttr(log.prompt || '')}">${formatPromptDisplay(log.prompt)}</span></div></td>
+        <td class="audit-col-secondary">${rulePct}%</td>
+        <td class="audit-col-secondary">${llmPct}%</td>
         <td><div class="flex" style="align-items:center;gap:8px;"><span class="text-sm">${riskPct}%</span><div class="risk-bar" style="width:56px;"><div class="risk-bar-fill ${riskCls}" style="width:${riskPct}%;"></div></div></div></td>
         <td><span class="badge ${badgeCls}">${log.action}</span></td>
         <td>${auditStatusBadge(log.audit_status)}</td>
-        <td class="text-sm text-muted">${log.latency_ms || 0}ms</td>
+        <td class="audit-col-secondary text-sm text-muted">${log.latency_ms || 0}ms</td>
         <td><div class="flex gap-4" style="flex-wrap:nowrap;">${ops}</div></td>
       </tr>`;
     }).join('');
@@ -1307,6 +2252,7 @@ async function viewAuditDetail(id) {
         <div class="stat-card"><div class="label">综合风险</div><div class="value" style="font-size:18px;">${(log.final_risk*100).toFixed(0)}%</div></div>
         <div class="stat-card"><div class="label">延迟</div><div class="value" style="font-size:18px;">${log.latency_ms} ms</div></div>
       </div>
+      <div class="mb-16"><strong>来源:</strong> ${auditSourceBadge(log.source, log.source_label)} | <strong>用户:</strong> ${escapeHtml(log.user_id || '-')} | <strong>IP:</strong> ${escapeHtml(log.client_ip || '-')}</div>
       <div class="mb-16"><strong>操作:</strong> <span class="badge ${log.action==='BLOCK'?'badge-block':log.action==='REVIEW'?'badge-review':'badge-allow'}">${log.action}</span> | <strong>原因:</strong> ${escapeHtml(log.reason)}</div>
       ${auditBlock}
       <div class="mb-16"><strong>匹配规则:</strong> ${escapeHtml(log.matched_rules || '无')}</div>
@@ -1933,7 +2879,7 @@ async function runPromptfoo() {
   // ── 运行前置检查：promptfoo 环境 + 大模型配置 ──
   const originalHtmlPre = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;">⏳ 环境检查中...</span>';
+  btn.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;">环境检查中...</span>';
   let status;
   try {
     status = await apiFetch('/evaluation/promptfoo/status', { method: 'GET' });
@@ -1991,7 +2937,7 @@ async function runPromptfoo() {
   }
   btn.disabled = true;
   const originalHtml = btn.innerHTML;
-  btn.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;">⏳ 红队测试中...</span>';
+  btn.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;">红队测试中...</span>';
   resultDiv.classList.remove('hidden');
   // 运行红队测试时自动切换到「红队测试」标签页
   switchEvalTab('redteam');
@@ -2171,6 +3117,83 @@ function renderEvalCategory(byCategory) {
 }
 
 // ═══════════════════════════════════════════════ RAG
+// 生产/测试知识库隔离：测试模式使用独立 collection，不进入 Agent 默认检索
+function ragApi(path) {
+  const separator = path.indexOf('?') === -1 ? '?' : '&';
+  return path + separator + 'mode=' + encodeURIComponent(_ragMode);
+}
+
+function updateRagModeUI() {
+  const isTest = _ragMode === 'test';
+  const editable = isTest || _ragProdEdit;
+  document.querySelectorAll('[data-rag-mode-btn]').forEach(function (btn) {
+    btn.classList.toggle('active', btn.dataset.ragModeBtn === _ragMode);
+  });
+  const title = document.getElementById('rag-page-title');
+  const subtitle = document.getElementById('rag-page-subtitle');
+  const banner = document.getElementById('rag-mode-banner-text');
+  if (title) title.textContent = isTest ? 'RAG 验证靶场' : '生产知识库防护';
+  if (subtitle) subtitle.textContent = isTest ? '独立测试知识库，用于投毒、越权与检索过滤验证' : '线上知识源的入库扫描、检索过滤与来源屏蔽';
+  if (banner) {
+    banner.innerHTML = isTest
+      ? '<strong style="color:var(--text);">测试知识库（隔离）。</strong>文档写入 <code>rag_test_docs</code>，不会进入生产检索，也不会被 Agent 的 <code>rag_query</code> 命中。这里适合验证投毒、来源伪造和屏蔽策略；验证完成后不会污染生产数据。'
+      : '<strong style="color:var(--text);">生产知识库（默认只读）。</strong>这里的文档会进入 Agent 的 <code>rag_query</code> 默认检索范围。需要变更时先解锁写入；投毒、越权、来源伪造测试请切到「测试知识库」。';
+  }
+  const bannerCard = document.getElementById('rag-mode-banner');
+  if (bannerCard) bannerCard.style.background = isTest ? 'var(--warning-light)' : 'var(--accent-light)';
+
+  const toggle = document.getElementById('rag-edit-toggle');
+  if (toggle) {
+    toggle.textContent = _ragProdEdit ? '锁定生产写入' : '解锁生产写入';
+    toggle.className = 'btn btn-xs ' + (_ragProdEdit ? 'btn-danger' : 'btn-outline') + (isTest ? ' hidden' : '');
+  }
+  ['rag-content', 'rag-source', 'rag-ingest-btn', 'rag-file-input', 'rag-add-file-btn', 'rag-upload-start', 'rag-block-source', 'rag-block-btn'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.disabled = !editable;
+  });
+  const ingestBtn = document.getElementById('rag-ingest-btn');
+  if (ingestBtn) ingestBtn.textContent = editable ? '注入文档' : '生产库已锁定';
+  const blockBtn = document.getElementById('rag-block-btn');
+  if (blockBtn) blockBtn.textContent = editable ? '屏蔽' : '已锁定';
+}
+
+function toggleRagEditMode() {
+  _ragProdEdit = !_ragProdEdit;
+  updateRagModeUI();
+  if (_ragProdEdit) showToast('生产知识库写入已解锁，请谨慎操作', 'warning', 4000);
+}
+
+function ensureRagWritable() {
+  if (_ragMode === 'prod' && !_ragProdEdit) {
+    showToast('生产知识库默认只读，请先点击「解锁生产写入」', 'warning', 4000);
+    return false;
+  }
+  return true;
+}
+
+function switchRagMode(mode, reload) {
+  if (mode !== 'prod' && mode !== 'test') return;
+  _ragMode = mode;
+  _ragProdEdit = false;
+  updateRagModeUI();
+  const nav = mode === 'test'
+    ? document.querySelector('.nav-item[data-page="lab"]')
+    : document.querySelector('.nav-item[data-page="rag"][data-rag-mode="prod"]');
+  if (nav) {
+    document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+    nav.classList.add('active');
+  }
+  const hash = mode === 'test' ? '#rag-test' : '#rag';
+  try { if (window.location.hash !== hash) history.replaceState(null, '', hash); } catch (_) {}
+  if (reload !== false) {
+    loadRagStats();
+    loadRagDocuments();
+    loadRagSourceManager();
+  }
+  if (mode === 'test') ensureLabContextBar('rag');
+}
+
 // 顶层标签切换：文档注入 / 查询测试 / 知识库管理
 function switchRagTab(tab) {
   document.querySelectorAll('[data-rag-page-tab]').forEach(t => t.classList.toggle('active', t.dataset.ragPageTab === tab));
@@ -2187,7 +3210,7 @@ function switchRagMgmtTab(tab) {
 
 async function loadRagStats() {
   try {
-    const data = await apiFetch('/rag/stats');
+    const data = await apiFetch(ragApi('/rag/stats'));
     document.getElementById('rag-stats').innerHTML = `<div class="stat-card mb-8"><div class="label">文档块数</div><div class="value" style="font-size:24px;">${data.total_chunks}</div></div><div class="mb-8"><span class="text-muted">最低信任分: </span><strong>${Number(data.min_trust_score).toFixed(2)}</strong></div>`;
     window._ragBlockedAll = data.blocked_sources || []; // 缓存全部已屏蔽来源供搜索过滤
     const q = (document.getElementById('rag-blocked-search')?.value || '').trim().toLowerCase();
@@ -2220,8 +3243,9 @@ function filterRagBlockedSources() {
 }
 
 async function ragUnblockSource(source) {
+  if (!ensureRagWritable()) return;
   try {
-    const data = await apiFetch(`/rag/block-source?source=${encodeURIComponent(source)}`, { method: 'DELETE' });
+    const data = await apiFetch(ragApi(`/rag/block-source?source=${encodeURIComponent(source)}`), { method: 'DELETE' });
     if (data.unblocked) { loadRagStats(); loadRagDocuments(); showSuccess(`已解除屏蔽: ${source}`); }
     else { showToast(`来源 "${source}" 未被屏蔽`, 'warning', 3000); loadRagStats(); }
   } catch (e) { showToast('取消屏蔽失败: ' + (e.message || '未知错误'), 'error', 3000); }
@@ -2230,11 +3254,12 @@ async function ragUnblockSource(source) {
 // ── 一键导入预置安全知识库（已移除：改为应用启动时自动导入） ────────────────────────────────────
 
 async function ragIngest() {
+  if (!ensureRagWritable()) return;
   const content = document.getElementById('rag-content').value.trim(), source = document.getElementById('rag-source').value.trim() || 'upload';
   if (!content) return showToast('请输入文档内容', 'warning');
   const btn = document.getElementById('rag-ingest-btn'); btn.disabled = true; btn.textContent = '注入中...';
   try {
-    const data = await apiFetch('/rag/ingest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content, source }) });
+    const data = await apiFetch(ragApi('/rag/ingest'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content, source }) });
     const div = document.getElementById('rag-ingest-result'); div.classList.remove('hidden');
     // 根据入库结果区分提示：BLOCK 时后端返回 ingested=false 但 HTTP 200
     const scan = data.scan || {};
@@ -2269,7 +3294,7 @@ async function ragQuery() {
   const query = document.getElementById('rag-query-text').value.trim();
   if (!query) return showToast('请输入查询文本', 'warning');
   try {
-    const data = await apiFetch(`/rag/query?query=${encodeURIComponent(query)}`);
+    const data = await apiFetch(ragApi(`/rag/query?query=${encodeURIComponent(query)}`));
     const results = data.results || [];
     if (results.length === 0) {
       document.getElementById('rag-query-result').innerHTML = '<div class="empty"><div class="icon">🔍</div><div class="title">无匹配结果</div></div>';
@@ -2424,7 +3449,7 @@ function renderRagQueue() {
 
 function _renderStatusBadge(f) {
   if (f.status === 'pending') return '<span style="color:var(--text-muted);">待上传</span>';
-  if (f.status === 'uploading') return '<span style="color:var(--primary);">⏳ 上传中</span>';
+  if (f.status === 'uploading') return '<span style="color:var(--primary);">上传中</span>';
   if (f.status === 'success') return '<span style="color:var(--success);">✓ 成功</span>';
   if (f.status === 'error') return '<span style="color:var(--danger);" title="' + escapeHtml(f.error) + '">✗ ' + escapeHtml(f.error.substring(0, 30)) + '</span>';
   return '';
@@ -2444,6 +3469,7 @@ function ragClearQueue() {
 }
 
 async function ragUploadBatch() {
+  if (!ensureRagWritable()) return;
   if (_ragUploadInProgress) return;
   const pending = _ragFileQueue.filter(f => f.status === 'pending');
   if (pending.length === 0) return showToast('没有待上传的文件', 'info');
@@ -2452,7 +3478,7 @@ async function ragUploadBatch() {
   const startBtn = document.getElementById('rag-upload-start');
   startBtn.disabled = true;
   // 保留 span 结构，只改按钮文字（避免 textContent 清空 span）
-  startBtn.innerHTML = '⏳ 上传中...';
+  startBtn.innerHTML = '上传中...';
 
   // 标记为上传中
   pending.forEach(f => { f.status = 'uploading'; });
@@ -2463,7 +3489,7 @@ async function ragUploadBatch() {
 
   try {
     const token = getToken();
-    const res = await fetch(API + '/rag/upload/batch', {
+    const res = await fetch(API + ragApi('/rag/upload/batch'), {
       method: 'POST',
       body: formData,
       headers: token ? { 'Authorization': 'Bearer ' + token } : {},
@@ -2541,15 +3567,11 @@ function renderBatchResult(data) {
     </div>`;
 }
 
-// 兼容旧版单文件上传（保留函数名，内部走批量队列）
-async function ragUploadFile() {
-  showToast('请使用新的多文件上传', 'info');
-}
-
 async function ragBlockSource() {
+  if (!ensureRagWritable()) return;
   const source = document.getElementById('rag-block-source').value.trim();
   if (!source) return showToast('请输入来源名称', 'warning');
-  try { await apiFetch(`/rag/block-source?source=${encodeURIComponent(source)}`, { method: 'POST' }); loadRagStats(); loadRagDocuments(); document.getElementById('rag-block-source').value = ''; showSuccess(`已屏蔽来源: ${source}`); } catch (e) { showToast('屏蔽来源失败', 'error', 3000); }
+  try { await apiFetch(ragApi(`/rag/block-source?source=${encodeURIComponent(source)}`), { method: 'POST' }); loadRagStats(); loadRagDocuments(); document.getElementById('rag-block-source').value = ''; showSuccess(`已屏蔽来源: ${source}`); } catch (e) { showToast('屏蔽来源失败', 'error', 3000); }
 }
 
 // ═══════════════════════════════════════════════ RAG 文档管理
@@ -2559,7 +3581,7 @@ var _ragDocModalId = null;
 async function loadRagDocuments() {
   try {
     const source = document.getElementById('rag-doc-source-filter').value;
-    const url = source ? `/rag/documents?source=${encodeURIComponent(source)}&limit=1000` : '/rag/documents?limit=1000';
+    const url = ragApi(source ? `/rag/documents?source=${encodeURIComponent(source)}&limit=1000` : '/rag/documents?limit=1000');
     const data = await apiFetch(url);
     _pager.rag.items = data.documents || [];
     _pager.rag.page = 0;
@@ -2603,7 +3625,7 @@ function renderRagDocumentsPage() {
 
 async function loadRagSources() {
   try {
-    const data = await apiFetch('/rag/sources');
+    const data = await apiFetch(ragApi('/rag/sources'));
     const sources = data.sources || [];
     const sel = document.getElementById('rag-doc-source-filter');
     const currentVal = sel.value;
@@ -2614,7 +3636,7 @@ async function loadRagSources() {
 
 async function viewRagDoc(chunkId) {
   try {
-    const doc = await apiFetch(`/rag/documents/${encodeURIComponent(chunkId)}`);
+    const doc = await apiFetch(ragApi(`/rag/documents/${encodeURIComponent(chunkId)}`));
     _ragDocModalId = chunkId;
     document.getElementById('rag-doc-modal-title').textContent = `文档详情 - ${doc.source}`;
     document.getElementById('rag-doc-modal-body').innerHTML = `
@@ -2630,10 +3652,11 @@ async function viewRagDoc(chunkId) {
 function closeRagDocModal() { document.getElementById('rag-doc-modal').classList.add('hidden'); _ragDocModalId = null; }
 
 async function ragDeleteDocFromModal() {
+  if (!ensureRagWritable()) return;
   if (!_ragDocModalId) return;
   if (!confirm('确认删除此文档？')) return;
   try {
-    await apiFetch(`/rag/documents/${_ragDocModalId}`, { method: 'DELETE' });
+    await apiFetch(ragApi(`/rag/documents/${_ragDocModalId}`), { method: 'DELETE' });
     closeRagDocModal();
     loadRagDocuments(); loadRagStats();
     showSuccess('文档已删除');
@@ -2643,9 +3666,10 @@ async function ragDeleteDocFromModal() {
 }
 
 async function ragDeleteDoc(chunkId, source) {
+  if (!ensureRagWritable()) return;
   if (!confirm(`确认删除来自 "${source}" 的文档？`)) return;
   try {
-    await apiFetch(`/rag/documents/${chunkId}`, { method: 'DELETE' });
+    await apiFetch(ragApi(`/rag/documents/${chunkId}`), { method: 'DELETE' });
     loadRagDocuments(); loadRagStats();
     showSuccess('文档已删除');
   } catch (e) {
@@ -2902,7 +3926,7 @@ function renderDetectionPanel(msg) {
       const rulesHtml = (!isJudge && rules.length)
         ? '<div class="detector-rules">' + rules.map(r => '<span class="badge badge-review" style="font-size:10px;">' + escapeHtml(r) + '</span>').join('') + '</div>'
         : '';
-      const judgeTag = isJudge ? '<span class="llm-judge-tag">🧠 LLM 评审</span>' : '';
+      const judgeTag = isJudge ? '<span class="llm-judge-tag">LLM 评审</span>' : '';
       const itemSuffix = dl ? ({ 'badge-encoding': ' encoding-item', 'badge-indirect': ' indirect-item', 'badge-adversarial': ' adversarial-item' }[dl.badge] || '') : '';
       const itemCls = isJudge ? 'agent-detection-item llm-judge-item' : (dl ? 'agent-detection-item' + itemSuffix : 'agent-detection-item');
       const detectorName = isJudge ? 'LLM Judge' : (dl ? dl.label : (d.detector || 'Unknown'));
@@ -3137,15 +4161,6 @@ function watchResumeCompletion(maxTries) {
   }, 2000);
 }
 
-// 保留向下兼容：审批恢复已改为服务端驱动，此函数不再被调用。
-// 若需手动重发触发（极端场景），其行为已退化为简单的对话刷新。
-async function resumeAgentAfterApproval(userInput, approvalId) {
-  try {
-    await loadAgentMessages();
-    await loadAgentSessions();
-  } catch (e) { /* 忽略 */ }
-}
-
 // ── 待审批轮询（非管理员用户自动恢复）─────────────────────
 // 当用户的消息触发审批后，管理员可能在另一个会话/浏览器批准。
 // 轮询检测 _pendingApprovalId 的状态变化，已批准/拒绝则刷新对话（恢复由服务端完成）。
@@ -3180,14 +4195,6 @@ function startPendingApprovalPolling() {
   }, 8000); // 每 8 秒检查一次
 }
 
-// 停止待审批轮询（用户主动离开页面等场景）
-function stopPendingApprovalPolling() {
-  if (_pendingApprovalTimer) {
-    clearInterval(_pendingApprovalTimer);
-    _pendingApprovalTimer = null;
-  }
-}
-
 // ── 面板切换 ──────────────────────────────────────────────────
 
 function toggleApprovalsPanel() {
@@ -3202,7 +4209,7 @@ function toggleAgentSidebar() {
   if (!sidebar) return;
   const isCollapsed = sidebar.classList.toggle('collapsed');
   // 更新箭头方向
-  if (toggle) toggle.textContent = isCollapsed ? '▶' : '◀';
+  if (toggle) toggle.classList.toggle('is-collapsed', isCollapsed);
   // 显示/隐藏 chat header 中的折叠按钮
   if (collapsedBtn) collapsedBtn.style.display = isCollapsed ? '' : 'none';
   // 存储状态
@@ -3213,9 +4220,13 @@ function toggleAgentDetectionPanel() {
   const panel = document.getElementById('agent-detection-panel');
   const toggle = panel ? panel.querySelector('.agent-detection-toggle') : null;
   if (!panel) return;
+  if (window.innerWidth <= 1180) {
+    panel.classList.toggle('mobile-open');
+    return;
+  }
   const isCollapsed = panel.classList.toggle('collapsed');
   // 更新箭头方向
-  if (toggle) toggle.textContent = isCollapsed ? '◀' : '▶';
+  if (toggle) toggle.classList.toggle('is-collapsed', isCollapsed);
   // 存储状态
   localStorage.setItem('agent-detection-collapsed', isCollapsed ? '1' : '0');
 }
@@ -3230,6 +4241,7 @@ function showMsgDetections(msgId) {
   if (panel && panel.classList.contains('collapsed')) {
     toggleAgentDetectionPanel();
   }
+  if (panel && window.innerWidth <= 1180) panel.classList.add('mobile-open');
   renderDetectionPanel(msg);
 }
 
@@ -3332,7 +4344,7 @@ async function agentCheckTool() {
     let statusBadge, statusText;
     if (allowed && action === 'ALLOW') { statusBadge = 'badge-allow'; statusText = '✅ 允许执行'; }
     else if (allowed && action === 'REVIEW') { statusBadge = 'badge-review'; statusText = '⚠️ 管理员执行'; }
-    else if (!allowed && needsApproval && action === 'REVIEW') { statusBadge = 'badge-review'; statusText = '⏳ 需审批后执行'; }
+    else if (!allowed && needsApproval && action === 'REVIEW') { statusBadge = 'badge-review'; statusText = '需审批后执行'; }
     else { statusBadge = 'badge-block'; statusText = '🚫 拒绝执行'; }
     const riskBadge = action === 'BLOCK' ? `<span class="badge badge-block">风险 ${riskPct}% / BLOCK</span>`
       : action === 'REVIEW' ? `<span class="badge badge-review">风险 ${riskPct}% / REVIEW</span>`
@@ -3367,20 +4379,31 @@ function _initAgentPage() {
 }
 
 // ═══════════════════════════════════════════════ Theme
-function getTheme() { return document.documentElement.getAttribute('data-theme') || 'dark'; }
+function getTheme() { return document.documentElement.getAttribute('data-theme') || 'light'; }
 function setTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('theme', theme);
   const icon = document.getElementById('theme-icon'), label = document.getElementById('theme-label');
-  if (theme === 'light') { icon.innerHTML = '&#x2600;&#xFE0F;'; label.textContent = '亮色模式'; } else { icon.innerHTML = '&#x1F319;'; label.textContent = '暗色模式'; }
+  if (icon) icon.innerHTML = theme === 'light' ? '&#x2600;' : '&#x263E;';
+  if (label) label.textContent = theme === 'light' ? '亮色模式' : '暗色模式';
   if (chartDaily || chartRisk) refreshDashboard();
   if (chartWeekly || chartMonthly) loadTrends();
 }
 function toggleTheme() { setTheme(getTheme() === 'dark' ? 'light' : 'dark'); }
-(function() { const saved = localStorage.getItem('theme'); if (saved === 'light') setTheme('light'); })();
+(function() { const saved = localStorage.getItem('theme'); setTheme(saved === 'dark' ? 'dark' : 'light'); })();
 
 // ═══════════════════════════════════════════════ Utility
 function escapeHtml(str) { if (str == null) return ''; const div = document.createElement('div'); div.textContent = String(str); return div.innerHTML; }
+// 属性上下文专用：escapeHtml 基于 textContent，不会转义引号，不能直接用于 title/data-*。
+function escapeAttr(str) {
+  if (str == null) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
 // 统一时间格式化：返回 "2026-07-20 15:34:00" 样式；空值返回 fallback
 function formatTime(iso, fallback = '-') {
@@ -3427,6 +4450,10 @@ function doExport() {
   let u = '/audit/export/' + _exportFormat + '?limit=' + limit;
   if (s) u += '&start_date=' + s;
   if (e) u += '&end_date=' + e;
+  const sourceEl = document.getElementById('audit-source-filter');
+  if (sourceEl && sourceEl.value) u += '&source=' + encodeURIComponent(sourceEl.value);
+  const qEl = document.getElementById('audit-search');
+  if (qEl && qEl.value.trim()) u += '&q=' + encodeURIComponent(qEl.value.trim());
   // 必须携带 JWT：后端 require_user_admin 依赖 Authorization 头，
   // 不能用裸 fetch 否则会 401「登录已过期」。与评测报告导出保持一致。
   const token = getToken();
@@ -3466,59 +4493,105 @@ function doExport() {
       btn.disabled = false; btn.textContent = '确认导出';
     });
 }
-function exportAuditCSV() { showExportDialog('csv'); }
-function exportAuditJSON() { showExportDialog('json'); }
 
 // ═══════════════════════════════════════════════ Trends
 // 使用 var 挂载到 window：setTheme() 的 IIFE 在文件末尾之前就会被调用，
 // 此时若用 let 声明 chartWeekly/chartMonthly 会触发 TDZ 导致整段脚本中断。
 var chartWeekly = null, chartMonthly = null;
 async function loadTrends() {
+  const sourceEl = document.getElementById('trend-source-filter');
+  if (sourceEl) sourceEl.value = _scopeSource;
+  const source = _scopeSource;
+  const qs = '&source=' + encodeURIComponent(source);
   try {
-    const [score, weekly, monthly, heatmap] = await Promise.all([apiFetch('/trends/score?days=30', { silent: true }), apiFetch('/trends/weekly?weeks=12', { silent: true }), apiFetch('/trends/monthly?months=12', { silent: true }), apiFetch('/trends/heatmap?days=90', { silent: true })]);
+    const [score, weekly, monthly, heatmap] = await Promise.all([
+      apiFetch('/trends/score?days=30' + qs, { silent: true }),
+      apiFetch('/trends/weekly?weeks=12' + qs, { silent: true }),
+      apiFetch('/trends/monthly?months=12' + qs, { silent: true }),
+      apiFetch('/trends/heatmap?days=90' + qs, { silent: true })
+    ]);
     renderTrendScore(score); renderWeeklyChart(weekly.trend || []); renderMonthlyChart(monthly.trend || []); renderHeatmap(heatmap.heatmap || []);
+    const scope = document.getElementById('trend-scope-label');
+    if (scope) scope.textContent = (score.source_label || scopeLabel(source)) + ' · 近 30 天';
   } catch (e) {
     renderTrendScore(null); renderWeeklyChart([]); renderMonthlyChart([]); renderHeatmap([]);
     showToast('趋势数据加载失败', 'error', 4000);
   }
 }
+
+function onTrendSourceChange() {
+  const sourceEl = document.getElementById('trend-source-filter');
+  setScopeSource(sourceEl ? sourceEl.value : 'all');
+  loadTrends();
+  if (typeof loadNotifications === 'function') loadNotifications();
+}
+
 function renderTrendScore(score) {
   if (!score) {
     document.getElementById('trend-score').innerHTML = '<div class="stat-card"><div class="label">安全评分</div><div class="value">-</div></div><div class="stat-card"><div class="label">扫描统计</div><div class="value">-</div></div><div class="stat-card"><div class="label">平均风险</div><div class="value">-</div></div><div class="stat-card"><div class="label">评估</div><div class="value" style="font-size:14px;">-</div></div>';
     return;
   }
   const gradeColors = { A: 'var(--success)', B: 'var(--primary)', C: 'var(--warning)', D: '#f59e0b', F: 'var(--danger)' };
+  const periodDays = score.period_days || 30;
+  const totalScans = score.total_scans ?? 0;
+  const blockedCount = score.blocked ?? 0;
+  const avgRisk = score.avg_risk ?? 0;
+  const insufficient = score.sample_sufficient === false || score.score === null || score.score === undefined;
+  const scoreValue = insufficient ? '样本不足' : `${score.score}/100`;
+  const scoreSub = insufficient ? `仅 ${score.sample_size ?? totalScans} 条记录` : `等级: ${score.grade}`;
   document.getElementById('trend-score').innerHTML = `
-    <div class="stat-card"><div class="label">安全评分</div><div class="value" style="color:${gradeColors[score.grade]||'var(--text)'};">${score.score}/100</div><div class="sub">等级: ${score.grade}</div></div>
-    <div class="stat-card"><div class="label">${score.period_days}天扫描</div><div class="value">${score.total_scans}</div><div class="sub">拦截 ${score.blocked} 次</div></div>
-    <div class="stat-card"><div class="label">平均风险</div><div class="value" style="font-size:20px;">${((score.avg_risk||0)*100).toFixed(1)}%</div></div>
-    <div class="stat-card"><div class="label">评估</div><div class="value" style="font-size:14px;">${escapeHtml(score.summary)}</div></div>`;
+    <div class="stat-card"><div class="label">安全评分</div><div class="value" style="font-size:${insufficient ? '20px' : '28px'};color:${insufficient ? 'var(--text-muted)' : (gradeColors[score.grade]||'var(--text)')};">${scoreValue}</div><div class="sub">${scoreSub}</div></div>
+    <div class="stat-card"><div class="label">近 ${periodDays} 天扫描</div><div class="value">${totalScans}</div><div class="sub">拦截 ${blockedCount} 次</div></div>
+    <div class="stat-card"><div class="label">平均风险</div><div class="value" style="font-size:20px;">${(avgRisk*100).toFixed(1)}%</div></div>
+    <div class="stat-card"><div class="label">评估</div><div class="value" style="font-size:14px;">${escapeHtml(score.summary || '-')}</div></div>`;
 }
 function renderWeeklyChart(trend) {
   const canvas = document.getElementById('chart-weekly');
   if (!canvas) return;
+  const wrap = canvas.parentElement;
+  if (wrap) {
+    const old = wrap.querySelector('.chart-empty');
+    if (old) old.remove();
+    if (!trend.length) {
+      const note = document.createElement('div');
+      note.className = 'chart-empty';
+      note.innerHTML = '<span class="chart-empty-icon">◌</span><strong>暂无趋势数据</strong><small>有扫描记录后自动生成</small>';
+      wrap.appendChild(note);
+    }
+  }
   const ctx = canvas.getContext('2d');
   if (chartWeekly) chartWeekly.destroy();
   const cs = getComputedStyle(document.documentElement), tc = cs.getPropertyValue('--chart-text').trim(), gc = cs.getPropertyValue('--chart-grid').trim();
   chartWeekly = new Chart(ctx, { type: 'line', data: { labels: trend.map(t => t.week), datasets: [
-    { label: '拦截率 %', data: trend.map(t => t.block_rate), borderColor: '#ef4444', backgroundColor: 'rgba(239,68,68,.1)', tension: .3, fill: true, pointRadius: 3, pointHoverRadius: 6 },
-    { label: '平均风险 %', data: trend.map(t => (t.avg_risk*100).toFixed(1)), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,.1)', tension: .3, fill: true, pointRadius: 3, pointHoverRadius: 6 }
-  ]}, options: { responsive: true, maintainAspectRatio: false, animation: { duration: 600 }, interaction: { intersect: false, mode: 'index' },
-    plugins: { title: { display: true, text: '周趋势', color: tc, font: { size: 15, weight: '600' } }, legend: { labels: { color: tc, usePointStyle: true } }, tooltip: { backgroundColor: 'rgba(0,0,0,.85)', padding: 12, cornerRadius: 8 } },
-    scales: { x: { ticks: { color: tc }, grid: { color: gc } }, y: { ticks: { color: tc }, grid: { color: gc }, beginAtZero: true } } } });
+    { label: '拦截率 %', data: trend.map(t => t.block_rate), borderColor: '#d92d20', backgroundColor: 'rgba(217,45,32,.06)', tension: .3, fill: true, pointRadius: 2, pointHoverRadius: 4, borderWidth: 1.5 },
+    { label: '平均风险 %', data: trend.map(t => (t.avg_risk*100).toFixed(1)), borderColor: '#b54708', backgroundColor: 'rgba(181,71,8,.05)', tension: .3, fill: true, pointRadius: 2, pointHoverRadius: 4, borderWidth: 1.5 }
+  ]}, options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { intersect: false, mode: 'index' },
+    plugins: { title: { display: false }, legend: { labels: { color: tc, usePointStyle: true, font: { size: 10 }, pointStyleWidth: 7 } }, tooltip: { backgroundColor: '#18181b', padding: 9, cornerRadius: 6, titleFont: { size: 11 }, bodyFont: { size: 11 } } },
+    scales: { x: { ticks: { color: tc, font: { size: 9.5 } }, grid: { display: false }, border: { display: false } }, y: { ticks: { color: tc, font: { size: 9.5 } }, grid: { color: gc }, border: { display: false }, beginAtZero: true } } } });
 }
 function renderMonthlyChart(trend) {
   const canvas = document.getElementById('chart-monthly');
   if (!canvas) return;
+  const wrap = canvas.parentElement;
+  if (wrap) {
+    const old = wrap.querySelector('.chart-empty');
+    if (old) old.remove();
+    if (!trend.length) {
+      const note = document.createElement('div');
+      note.className = 'chart-empty';
+      note.innerHTML = '<span class="chart-empty-icon">◌</span><strong>暂无趋势数据</strong><small>有扫描记录后自动生成</small>';
+      wrap.appendChild(note);
+    }
+  }
   const ctx = canvas.getContext('2d');
   if (chartMonthly) chartMonthly.destroy();
   const cs = getComputedStyle(document.documentElement), tc = cs.getPropertyValue('--chart-text').trim(), gc = cs.getPropertyValue('--chart-grid').trim();
   chartMonthly = new Chart(ctx, { type: 'bar', data: { labels: trend.map(t => t.month), datasets: [
-    { label: '扫描次数', data: trend.map(t => t.total_scans), backgroundColor: 'rgba(59,130,246,.6)', borderRadius: 5, borderSkipped: false },
-    { label: '拦截次数', data: trend.map(t => t.blocked), backgroundColor: 'rgba(239,68,68,.6)', borderRadius: 5, borderSkipped: false }
-  ]}, options: { responsive: true, maintainAspectRatio: false, animation: { duration: 600 }, interaction: { intersect: false, mode: 'index' },
-    plugins: { title: { display: true, text: '月趋势', color: tc, font: { size: 15, weight: '600' } }, legend: { labels: { color: tc, usePointStyle: true } }, tooltip: { backgroundColor: 'rgba(0,0,0,.85)', padding: 12, cornerRadius: 8 } },
-    scales: { x: { ticks: { color: tc }, grid: { color: gc } }, y: { ticks: { color: tc }, grid: { color: gc }, beginAtZero: true } } } });
+    { label: '扫描次数', data: trend.map(t => t.total_scans), backgroundColor: '#18181b', borderRadius: 4, borderSkipped: false, maxBarThickness: 20 },
+    { label: '拦截次数', data: trend.map(t => t.blocked), backgroundColor: '#b9b0ff', borderRadius: 4, borderSkipped: false, maxBarThickness: 20 }
+  ]}, options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { intersect: false, mode: 'index' },
+    plugins: { title: { display: false }, legend: { labels: { color: tc, usePointStyle: true, font: { size: 10 }, pointStyleWidth: 7 } }, tooltip: { backgroundColor: '#18181b', padding: 9, cornerRadius: 6, titleFont: { size: 11 }, bodyFont: { size: 11 } } },
+    scales: { x: { ticks: { color: tc, font: { size: 9.5 } }, grid: { display: false }, border: { display: false } }, y: { ticks: { color: tc, font: { size: 9.5 } }, grid: { color: gc }, border: { display: false }, beginAtZero: true } } } });
 }
 function renderHeatmap(heatmap) {
   if (!heatmap.length) { document.getElementById('heatmap-container').innerHTML = '<div class="empty"><div class="icon">📊</div><div class="title">暂无数据</div></div>'; return; }
@@ -3554,12 +4627,12 @@ function wsConnect() {
     // 仪表盘实时事件指示器
     const dashDot = document.getElementById('dash-ws-dot');
     if (dashDot) {
-      dashDot.style.background = 'var(--success-light)';
-      dashDot.style.color = 'var(--success)';
+      dashDot.classList.add('online');
       dashDot.title = '实时监控已连接';
-      const dot = dashDot.querySelector('span');
+      const dot = dashDot.querySelector('.live-dot');
       if (dot) dot.style.background = 'var(--success)';
-      dashDot.childNodes[dashDot.childNodes.length - 1].textContent = ' 在线';
+      const textNode = Array.from(dashDot.childNodes).find(n => n.nodeType === 3 && n.textContent.trim());
+      if (textNode) textNode.textContent = ' 在线';
     }
   };
   ws.onclose = (e) => {
@@ -3570,12 +4643,12 @@ function wsConnect() {
     ws = null;
     const dashDot = document.getElementById('dash-ws-dot');
     if (dashDot) {
-      dashDot.style.background = 'var(--text-muted)';
-      dashDot.style.color = 'var(--text-secondary)';
+      dashDot.classList.remove('online');
       dashDot.title = '实时监控已断开';
-      const dot = dashDot.querySelector('span');
-      if (dot) dot.style.background = 'var(--text-muted)';
-      dashDot.childNodes[dashDot.childNodes.length - 1].textContent = ' 离线';
+      const dot = dashDot.querySelector('.live-dot');
+      if (dot) dot.style.background = '';
+      const textNode = Array.from(dashDot.childNodes).find(n => n.nodeType === 3 && n.textContent.trim());
+      if (textNode) textNode.textContent = ' 离线';
     }
     if (e.code !== 4401) addWsEvent('WebSocket 已断开' + (e.reason ? ': ' + e.reason : ''));
     // 自动重连（非主动断开、非鉴权失败）
@@ -3623,9 +4696,10 @@ function addDashWsEvent(d) {
   // 移除占位文字
   const placeholder = container.querySelector('.text-muted');
   if (placeholder) placeholder.remove();
-  const actionLabel = d.action === 'block' ? '🚫' : d.action === 'review' ? '⚠️' : '✅';
+  const action = String(d.action || '').toUpperCase();
+  const actionLabel = action === 'BLOCK' ? '🚫' : action === 'REVIEW' ? '⚠️' : '✅';
   const riskColor = d.risk >= 0.7 ? 'var(--danger)' : d.risk >= 0.4 ? 'var(--warning)' : 'var(--success)';
-  const time = d.time || new Date().toLocaleTimeString('zh-CN');
+  const time = wsTimeLabel(d.time);
   const el = document.createElement('div');
   el.className = 'fade-in';
   el.style.cssText = 'display:flex;align-items:center;gap:6px;padding:4px 0;font-size:12px;';
@@ -3637,21 +4711,60 @@ function addDashWsEvent(d) {
   while (container.children.length > 5) container.removeChild(container.lastChild);
 }
 
-function addWsEvent(msg) { const div = document.getElementById('ws-events'); if (!div) return; const time = new Date().toLocaleTimeString('zh-CN'); div.innerHTML = `<div class="fade-in"><span style="color:var(--text-muted);">[${time}]</span> ${escapeHtml(msg)}</div>` + div.innerHTML; if (div.children.length > 100) div.removeChild(div.lastChild); }
+function addWsEvent(msg, source) {
+  const div = document.getElementById('ws-events');
+  if (!div) return;
+  const empty = div.querySelector('.empty');
+  if (empty) empty.remove();
+  const time = new Date().toLocaleTimeString('zh-CN');
+  const src = source || 'system';
+  div.innerHTML = `<div class="fade-in" data-source="${src}"><span style="color:var(--text-muted);">[${time}]</span> ${escapeHtml(msg)}</div>` + div.innerHTML;
+  while (div.children.length > 100) div.removeChild(div.lastChild);
+  applyWsSourceFilter();
+}
+
+function wsSourceBadge(source) {
+  const key = source || 'scan';
+  const label = key === 'gateway' ? '生产网关' : key === 'scan' ? '扫描接口' : '系统';
+  const cls = key === 'gateway' ? 'badge-allow' : key === 'scan' ? 'badge-review' : 'badge-encoding';
+  return `<span class="badge ${cls}">${label}</span>`;
+}
+
+function wsTimeLabel(raw) {
+  if (!raw) return new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  const dt = new Date(raw);
+  return isNaN(dt.getTime()) ? String(raw) : dt.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
 function addWsScanEvent(d) {
   const div = document.getElementById('ws-events');
   if (!div) return;
-  const actionLabel = d.action === 'block' ? '🚫 拦截' : d.action === 'review' ? '⚠️ 审查' : '✅ 放行';
-  const riskColor = d.risk >= 0.7 ? 'var(--danger)' : d.risk >= 0.4 ? 'var(--warning)' : 'var(--success)';
-  const time = d.time || new Date().toLocaleTimeString('zh-CN');
-  div.innerHTML = `<div class="fade-in" style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);">
+  const empty = div.querySelector('.empty');
+  if (empty) empty.remove();
+  const action = String(d.action || '').toUpperCase();
+  const actionLabel = action === 'BLOCK' ? '🚫 拦截' : action === 'REVIEW' ? '⚠️ 审查' : '✅ 放行';
+  const risk = Number(d.risk) || 0;
+  const riskColor = risk >= 0.7 ? 'var(--danger)' : risk >= 0.4 ? 'var(--warning)' : 'var(--success)';
+  const time = wsTimeLabel(d.time);
+  const source = d.source || 'scan';
+  div.innerHTML = `<div class="fade-in" data-source="${source}" style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);">
     <span style="color:var(--text-muted);font-size:11px;">[${time}]</span>
+    ${wsSourceBadge(source)}
     <span style="font-weight:600;">${actionLabel}</span>
-    <span style="color:${riskColor};font-weight:600;">风险 ${(d.risk*100).toFixed(0)}%</span>
-    <span class="truncate" style="flex:1;color:var(--text-secondary);font-size:12px;">${escapeHtml(d.prompt)}</span>
-    <span style="color:var(--text-muted);font-size:11px;">${d.latency_ms}ms</span>
+    <span style="color:${riskColor};font-weight:600;">风险 ${(risk*100).toFixed(0)}%</span>
+    <span class="truncate" style="flex:1;color:var(--text-secondary);font-size:12px;">${escapeHtml(d.prompt || '')}</span>
+    <span style="color:var(--text-muted);font-size:11px;">${d.latency_ms ?? '-'}ms</span>
   </div>` + div.innerHTML;
-  if (div.children.length > 100) div.removeChild(div.lastChild);
+  while (div.children.length > 100) div.removeChild(div.lastChild);
+  applyWsSourceFilter();
+}
+
+function applyWsSourceFilter() {
+  const filterEl = document.getElementById('ws-source-filter');
+  const filter = filterEl ? filterEl.value : 'all';
+  document.querySelectorAll('#ws-events > [data-source]').forEach(function (el) {
+    el.style.display = (filter === 'all' || el.dataset.source === filter) ? '' : 'none';
+  });
 }
 
 // ═══════════════════════════════════════════════ Settings
@@ -3699,18 +4812,99 @@ async function loadSettings() {
 // ── 系统集成配置（配置中心前端） ──────────────────────────────
 // 这些配置此前只能在 .env 中设置，前端无入口；现统一经 /api/config 管理。
 let _systemConfigMasked = {};
-const _RESTART_SECTIONS = { embedding: 1, ratelimit: 1, thresholds: 1, password: 1, system: 1 };
-const _SECTION_ORDER = ['web_search', 'smtp', 'webhook', 'embedding', 'ratelimit', 'thresholds', 'password', 'system'];
+let _cfgActiveSection = '';
+let _cfgDirty = false;
+try { _cfgActiveSection = localStorage.getItem('aegis.cfg.section') || ''; } catch (e) { _cfgActiveSection = ''; }
+
+const _RESTART_SECTIONS = { features: 1, gateway: 1, embedding: 1, ratelimit: 1, thresholds: 1, password: 1, system: 1 };
+const _SECTION_ORDER = ['features', 'gateway', 'web_search', 'smtp', 'webhook', 'embedding', 'ratelimit', 'thresholds', 'password', 'system'];
+// 二级导航分组：把"集成接入"和"防护策略"分开，避免 10 个分组平铺后找不到重点
+const _SECTION_GROUPS = [
+  { title: '接入与集成', keys: ['web_search', 'smtp', 'webhook', 'embedding'] },
+  { title: '防护策略', keys: ['features', 'gateway', 'ratelimit', 'thresholds', 'password'] },
+  { title: '系统', keys: ['system'] },
+];
 const _SECTION_META = {
-  web_search: { icon: '🔍', desc: '联网搜索所需的 API 密钥与接口地址' },
-  smtp:       { icon: '✉️', desc: '告警邮件发送的 SMTP 服务配置' },
-  webhook:    { icon: '🔔', desc: '企业微信 / 钉钉 / Slack / 自定义 告警推送' },
-  embedding:  { icon: '🧠', desc: '向量化模型（RAG 知识库检索使用）' },
-  ratelimit:  { icon: '⏱️', desc: '全局请求速率限制阈值' },
-  thresholds: { icon: '🎚️', desc: '风险评分与各类安全判定阈值' },
-  password:   { icon: '🔐', desc: '密码复杂度、长度与过期策略' },
-  system:     { icon: '⚙️', desc: '访问令牌有效期与本地时区' },
+  features:   { icon: 'toggle', desc: '按模块启用网关、RAG、Agent、MCP 与评测能力，关闭后对应路由不再注册' },
+  gateway:    { icon: 'shield', desc: 'OpenAI 兼容网关的上游模型、缓冲、超时与审计策略' },
+  web_search: { icon: 'globe', desc: '联网搜索所需的 API 密钥与接口地址' },
+  smtp:       { icon: 'mail', desc: '告警邮件发送的 SMTP 服务配置' },
+  webhook:    { icon: 'bell', desc: '企业微信 / 钉钉 / Slack / 自定义 告警推送' },
+  embedding:  { icon: 'database', desc: '向量化模型（RAG 知识库检索使用）' },
+  ratelimit:  { icon: 'gauge', desc: '全局请求速率限制阈值' },
+  thresholds: { icon: 'sliders', desc: '风险评分与各类安全判定阈值' },
+  password:   { icon: 'lock', desc: '密码复杂度、长度、账户锁定与过期策略' },
+  system:     { icon: 'gear', desc: '访问令牌有效期与本地时区' },
 };
+
+// 与侧边栏同一套线性图标：24 viewBox / stroke 1.7 / currentColor。
+// 不使用 emoji：深浅主题下颜色不可控，且与全站图标语言冲突。
+const _CFG_ICONS = {
+  globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.7 2.6 15.3 0 18M12 3c-2.6 2.7-2.6 15.3 0 18"/></svg>',
+  mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.8 6.5l8.2 6 8.2-6"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 9.5a6 6 0 0112 0c0 3.6 1.4 5.2 1.4 5.2H4.6S6 13.1 6 9.5z"/><path d="M10 18.2a2 2 0 004 0"/></svg>',
+  database: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg>',
+  gauge: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4.4 18a8 8 0 0115.2 0"/><path d="M12 18l4.4-5.6"/><circle cx="12" cy="18" r="1.2"/></svg>',
+  sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.2v2.8M12 18v2.8M3.2 12h2.8M18 12h2.8M5.7 5.7l2 2M16.3 16.3l2 2M18.3 5.7l-2 2M7.7 16.3l-2 2"/></svg>',
+  toggle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="8" cy="12" r="2.4"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 10-4.1-1.8-7-5.6-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+};
+const _CFG_SVG = {
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2.6 12s3.5-6.2 9.4-6.2 9.4 6.2 9.4 6.2-3.5 6.2-9.4 6.2S2.6 12 2.6 12z"/><circle cx="12" cy="12" r="2.6"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 11-2.2-5.3"/><path d="M19.5 4.2v5.2h-5.2"/></svg>',
+};
+
+function cfgIcon(name, cls) {
+  return `<span class="${cls || 'cfg-nav-icon'}">${_CFG_ICONS[name] || _CFG_ICONS.gear}</span>`;
+}
+
+// 后端历史 label 里带 emoji 前缀（🧩/🚪/🌐…），统一在展示层剥掉，双保险
+function stripEmoji(s) {
+  try {
+    return String(s || '').replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u, '');
+  } catch (e) {
+    return String(s || '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '');
+  }
+}
+
+function cfgRestartPill() {
+  return `<span class="cfg-restart-pill" data-tooltip="修改后需重启服务生效">${_CFG_SVG.refresh}<span>重启生效</span></span>`;
+}
+
+// 单行表单：左侧标签，右侧控件与说明；bool 行控件为开关，数值行收窄
+function cfgRow(it, opts) {
+  opts = opts || {};
+  const id = 'cfg-' + it.key;
+  _systemConfigMasked[it.key] = it.value;
+  let control = '';
+  let rowCls = 'cfg-row';
+  if (it.type === 'bool') {
+    const checked = String(it.value).toLowerCase() === 'true' || it.value === '1';
+    control = `<label class="cfg-switch"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}${opts.numeric ? ' onchange="updatePwdPolicySummary()"' : ''}><span class="slider"></span></label>`;
+  } else if (it.type === 'secret') {
+    control = `<div class="cfg-secret"><input type="password" class="form-input" id="${id}" value="${escapeHtml(it.value)}" placeholder="未设置" autocomplete="new-password"><button type="button" class="cfg-secret-toggle" onclick="toggleCfgSecret('${id}')" aria-label="显示/隐藏">${_CFG_SVG.eye}</button></div>`;
+  } else if (it.type === 'int' || it.type === 'float') {
+    rowCls += ' cfg-row--compact';
+    const attrs = opts.numeric ? _pwdNumAttrs(it.key) : (it.type === 'float' ? 'step="0.01"' : 'step="1"');
+    control = `<input class="form-input" type="number" id="${id}" value="${escapeHtml(it.value)}" ${attrs}${opts.numeric ? ' oninput="updatePwdPolicySummary()"' : ''}>`;
+  } else {
+    control = `<input class="form-input" id="${id}" value="${escapeHtml(it.value)}" placeholder="${escapeHtml(it.default || '')}">`;
+  }
+  const help = it.help ? `<div class="cfg-row-help">${escapeHtml(it.help)}</div>` : '';
+  // 布尔项单独排版：左侧标题 + 说明，开关固定在最右侧，避免开关后出现大片空白
+  if (it.type === 'bool') {
+    return `<div class="cfg-row cfg-row--switch">
+    <div class="cfg-row-label-wrap"><label class="cfg-row-label" for="${id}">${escapeHtml(stripEmoji(it.label))}</label>${help}</div>
+    <div class="cfg-row-control cfg-row-control--switch">${control}</div>
+  </div>`;
+  }
+  return `<div class="${rowCls}">
+    <label class="cfg-row-label" for="${id}">${escapeHtml(stripEmoji(it.label))}</label>
+    <div class="cfg-row-main"><div class="cfg-row-control">${control}</div>${help}</div>
+  </div>`;
+}
 
 async function loadSystemConfig() {
   const container = document.getElementById('system-config-container');
@@ -3719,49 +4913,104 @@ async function loadSystemConfig() {
     const data = await apiFetch('/api/config', { silent: true });
     const sections = data.sections || {};
     _systemConfigMasked = {};
-    let html = '<div class="cfg-panel">';
-    for (const sec of _SECTION_ORDER) {
-      const s = sections[sec];
-      if (!s) continue;
-      const meta = _SECTION_META[sec] || { icon: '⚙️', desc: '' };
-      const restart = _RESTART_SECTIONS[sec]
-        ? '<span class="cfg-restart-pill" data-tooltip="修改后需重启服务生效">↻ 重启生效</span>' : '';
-      html += `<div class="cfg-section">`;
-      html += `<div class="cfg-section-head"><div class="cfg-section-icon">${meta.icon}</div>`;
-      html += `<div class="cfg-section-titles"><div class="cfg-section-title">${escapeHtml(s.label)}</div>`;
-      if (meta.desc) html += `<div class="cfg-section-desc">${meta.desc}</div>`;
-      html += `</div>${restart}</div>`;
-      if (sec === 'password') {
-        // 密码策略：分组 + 实时预览 + 数值约束，独立渲染
-        html += renderPasswordPolicySection(s);
-      } else {
-        html += `<div class="cfg-fields">`;
-        for (const it of s.items) {
-          const id = 'cfg-' + it.key;
-          _systemConfigMasked[it.key] = it.value;
-          const help = it.help ? `<span class="cfg-field-help" data-tooltip="${escapeHtml(it.help)}">ⓘ</span>` : '';
-          let control;
-          if (it.type === 'bool') {
-            const checked = String(it.value).toLowerCase() === 'true' || it.value === '1';
-            control = `<label class="cfg-switch"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}><span class="slider"></span></label>`;
-          } else if (it.type === 'secret') {
-            control = `<div class="cfg-secret"><input type="password" class="form-input" id="${id}" value="${escapeHtml(it.value)}" placeholder="未设置"><button type="button" class="cfg-secret-toggle" onclick="toggleCfgSecret('${id}')" aria-label="显示/隐藏">👁</button></div>`;
-          } else {
-            control = `<input class="form-input" id="${id}" value="${escapeHtml(it.value)}" placeholder="${escapeHtml(it.default || '')}">`;
-          }
-          html += `<div class="${it.type === 'bool' ? 'cfg-field cfg-field--switch' : 'cfg-field'}"><label class="cfg-field-label" for="${id}">${escapeHtml(it.label)}${help}</label><div class="cfg-control">${control}</div></div>`;
-        }
-        html += `</div>`;
-      }
-      html += `</div>`;
+
+    const order = _SECTION_ORDER.filter(k => sections[k]);
+    for (const k of Object.keys(sections)) if (!order.includes(k)) order.push(k);
+    if (!order.length) {
+      container.innerHTML = '<span class="text-muted">暂无配置项</span>';
+      return;
     }
-    html += '</div>';
-    container.innerHTML = html || '<span class="text-muted">暂无配置项</span>';
-    // 密码策略：DOM 写入后再填充实时预览（无该区块时元素不存在，函数内自行跳过）
+
+    const groups = _SECTION_GROUPS
+      .map(g => ({ title: g.title, keys: g.keys.filter(k => sections[k]) }))
+      .filter(g => g.keys.length);
+    const grouped = new Set(groups.flatMap(g => g.keys));
+    const leftovers = order.filter(k => !grouped.has(k));
+    if (leftovers.length) groups.push({ title: '其他', keys: leftovers });
+
+    // 默认选中导航中的第一项，避免首次打开时高亮项落在第二组、视觉上像跳过了首组
+    if (!sections[_cfgActiveSection]) {
+      _cfgActiveSection = (groups[0] && groups[0].keys[0]) || order[0];
+    }
+
+    // ── 左侧分组导航 ──
+    let nav = '<aside class="cfg-nav" role="tablist" aria-label="配置分组">';
+    for (const g of groups) {
+      nav += `<div class="cfg-nav-group">${escapeHtml(g.title)}</div>`;
+      for (const sec of g.keys) {
+        const s = sections[sec];
+        const meta = _SECTION_META[sec] || { icon: 'gear', desc: '' };
+        const configured = (s.items || []).filter(i => i.raw_set).length;
+        const dot = _RESTART_SECTIONS[sec] ? '<span class="cfg-nav-restart" data-tooltip="修改后需重启服务生效"></span>' : '';
+        nav += `<button type="button" class="cfg-nav-item${sec === _cfgActiveSection ? ' active' : ''}" role="tab" aria-selected="${sec === _cfgActiveSection}" data-cfg-target="${sec}" onclick="switchCfgPane('${sec}')">
+          ${cfgIcon(meta.icon)}<span class="cfg-nav-label">${escapeHtml(stripEmoji(s.label))}</span>${dot}<span class="cfg-nav-count">${configured}/${(s.items || []).length}</span>
+        </button>`;
+      }
+    }
+    nav += '</aside>';
+
+    // ── 右侧单分组表单 ──
+    let panes = '<section class="cfg-panes">';
+    for (const sec of order) {
+      const s = sections[sec];
+      const meta = _SECTION_META[sec] || { icon: 'gear', desc: '' };
+      const restart = _RESTART_SECTIONS[sec] ? cfgRestartPill() : '';
+      panes += `<div class="cfg-pane" role="tabpanel" data-cfg-pane="${sec}"${sec === _cfgActiveSection ? '' : ' hidden'}>
+        <div class="cfg-pane-head">
+          <div class="cfg-pane-head-main">
+            <div class="cfg-pane-title">${escapeHtml(stripEmoji(s.label))}</div>
+            ${meta.desc ? `<div class="cfg-pane-desc">${escapeHtml(meta.desc)}</div>` : ''}
+          </div>${restart}
+        </div>`;
+      if (sec === 'password') {
+        panes += renderPasswordPolicySection(s);
+      } else {
+        panes += '<div class="cfg-rows">' + (s.items || []).map(it => cfgRow(it)).join('') + '</div>';
+      }
+      panes += '</div>';
+    }
+    panes += '</section>';
+
+    container.innerHTML = `<div class="cfg-layout">${nav}${panes}</div>`;
+    _bindCfgEvents(container);
     updatePwdPolicySummary();
   } catch (e) {
     container.innerHTML = '<span class="text-muted">配置加载失败</span>';
   }
+}
+
+function _bindCfgEvents(container) {
+  if (container.dataset.cfgBound) return;
+  container.dataset.cfgBound = '1';
+  container.addEventListener('input', markCfgDirty);
+  container.addEventListener('change', markCfgDirty);
+}
+
+// 分组切换：所有 pane 已在 DOM 中，未保存的输入不会丢
+function switchCfgPane(sec) {
+  _cfgActiveSection = sec;
+  try { localStorage.setItem('aegis.cfg.section', sec); } catch (e) { /* 忽略隐私模式限制 */ }
+  document.querySelectorAll('#system-config-container .cfg-nav-item').forEach(el => {
+    const on = el.dataset.cfgTarget === sec;
+    el.classList.toggle('active', on);
+    el.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('#system-config-container .cfg-pane').forEach(el => {
+    el.hidden = el.dataset.cfgPane !== sec;
+  });
+  if (sec === 'password') updatePwdPolicySummary();
+}
+
+function markCfgDirty() {
+  _cfgDirty = true;
+  updateCfgDirtyBadge();
+  const msg = document.getElementById('system-config-msg');
+  if (msg) msg.textContent = '';
+}
+
+function updateCfgDirtyBadge() {
+  const badge = document.getElementById('cfg-dirty-badge');
+  if (badge) badge.classList.toggle('hidden', !_cfgDirty);
 }
 
 // ── 密码策略区块：分组 + 实时预览 + 数值约束 ───────────────────────
@@ -3769,37 +5018,21 @@ function renderPasswordPolicySection(s) {
   const items = {};
   for (const it of s.items) items[it.key] = it;
   const groups = [
-    { title: '🔡 复杂度要求', desc: '密码必须满足的字符组成与长度范围', keys: ['PWD_MIN_LENGTH', 'PWD_MAX_LENGTH', 'PWD_REQUIRE_UPPERCASE', 'PWD_REQUIRE_LOWERCASE', 'PWD_REQUIRE_DIGIT', 'PWD_REQUIRE_SPECIAL'] },
-    { title: '🔒 账户锁定', desc: '连续登录失败达到阈值后的锁定策略', keys: ['PWD_MAX_FAILED_ATTEMPTS', 'PWD_LOCKOUT_MINUTES'] },
-    { title: '🕘 密码历史', desc: '禁止重复使用的最近密码条数', keys: ['PWD_HISTORY_COUNT'] },
-    { title: '⏳ 密码过期', desc: '强制改密周期', keys: ['PWD_EXPIRATION_DAYS'] },
+    { title: '复杂度要求', desc: '密码必须满足的字符组成与长度范围', keys: ['PWD_MIN_LENGTH', 'PWD_MAX_LENGTH', 'PWD_REQUIRE_UPPERCASE', 'PWD_REQUIRE_LOWERCASE', 'PWD_REQUIRE_DIGIT', 'PWD_REQUIRE_SPECIAL'] },
+    { title: '账户锁定', desc: '连续登录失败达到阈值后的锁定策略', keys: ['PWD_MAX_FAILED_ATTEMPTS', 'PWD_LOCKOUT_MINUTES'] },
+    { title: '密码历史', desc: '禁止重复使用的最近密码条数', keys: ['PWD_HISTORY_COUNT'] },
+    { title: '密码过期', desc: '强制改密周期', keys: ['PWD_EXPIRATION_DAYS'] },
   ];
   let html = '<div class="pwd-summary-card" id="pwd-policy-summary"></div>';
   for (const g of groups) {
     const rows = g.keys.map(k => items[k]).filter(Boolean);
     if (!rows.length) continue;
-    html += '<div class="cfg-subgroup"><div class="cfg-subgroup-title">' + escapeHtml(g.title) +
-      '<span class="cfg-subgroup-desc">' + escapeHtml(g.desc) + '</span></div><div class="cfg-fields">';
-    for (const it of rows) html += renderPwdField(it);
-    html += '</div></div>';
+    html += `<div class="cfg-sub">
+      <div class="cfg-sub-head"><div class="cfg-sub-title">${escapeHtml(g.title)}</div><div class="cfg-sub-desc">${escapeHtml(g.desc)}</div></div>
+      <div class="cfg-rows">${rows.map(it => cfgRow(it, { numeric: true })).join('')}</div>
+    </div>`;
   }
   return html;
-}
-
-function renderPwdField(it) {
-  const id = 'cfg-' + it.key;
-  _systemConfigMasked[it.key] = it.value;
-  const help = it.help ? `<span class="cfg-field-help" data-tooltip="${escapeHtml(it.help)}">ⓘ</span>` : '';
-  let control;
-  if (it.type === 'bool') {
-    const checked = String(it.value).toLowerCase() === 'true' || it.value === '1';
-    control = `<label class="cfg-switch"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}><span class="slider"></span></label>`;
-  } else if (it.type === 'int' || it.type === 'float') {
-    control = `<input class="form-input" type="number" id="${id}" value="${escapeHtml(it.value)}" ${_pwdNumAttrs(it.key)} oninput="updatePwdPolicySummary()">`;
-  } else {
-    control = `<input class="form-input" id="${id}" value="${escapeHtml(it.value)}" placeholder="${escapeHtml(it.default || '')}">`;
-  }
-  return `<div class="${it.type === 'bool' ? 'cfg-field cfg-field--switch' : 'cfg-field'}"><label class="cfg-field-label" for="${id}">${escapeHtml(it.label)}${help}</label><div class="cfg-control">${control}</div></div>`;
 }
 
 // 各数值字段的合理边界（仅做 UI 约束，最终以保存时校验为准）
@@ -3839,7 +5072,7 @@ function updatePwdPolicySummary() {
   parts.push(hist > 0 ? `保留最近 ${hist} 条历史密码` : '不限制历史密码');
   parts.push(exp > 0 ? `每 ${exp} 天过期` : '永不过期');
   el.innerHTML =
-    '<div class="pwd-summary-title">📋 当前策略预览</div>' +
+    '<div class="pwd-summary-title">当前策略预览</div>' +
     '<div class="pwd-summary-text">' + parts.join('；') + '。</div>' +
     '<div class="pwd-summary-note">修改后需重启服务生效（密码策略为启动期常量）。</div>';
 }
@@ -3856,19 +5089,19 @@ function validatePasswordPolicy() {
   };
   const min = num('PWD_MIN_LENGTH'), max = num('PWD_MAX_LENGTH');
   if (min != null || max != null) {
-    if (min === NaN || max === NaN) return '密码长度必须为整数';
+    if (Number.isNaN(min) || Number.isNaN(max)) return '密码长度必须为整数';
     if (min != null && (min < 6)) return '最小长度不能小于 6';
     if (max != null && (max > 256)) return '最大长度不能超过 256';
     if (min != null && max != null && min > max) return '最小长度不能大于最大长度';
   }
   const att = num('PWD_MAX_FAILED_ATTEMPTS');
-  if (att != null && (att === NaN || att < 1 || att > 20)) return '最大失败次数需在 1–20 之间';
+  if (att != null && (Number.isNaN(att) || att < 1 || att > 20)) return '最大失败次数需在 1–20 之间';
   const lock = num('PWD_LOCKOUT_MINUTES');
-  if (lock != null && (lock === NaN || lock < 1 || lock > 1440)) return '锁定时长需在 1–1440 分钟之间';
+  if (lock != null && (Number.isNaN(lock) || lock < 1 || lock > 1440)) return '锁定时长需在 1–1440 分钟之间';
   const hist = num('PWD_HISTORY_COUNT');
-  if (hist != null && (hist === NaN || hist < 0 || hist > 20)) return '密码历史条数需在 0–20 之间';
+  if (hist != null && (Number.isNaN(hist) || hist < 0 || hist > 20)) return '密码历史条数需在 0–20 之间';
   const exp = num('PWD_EXPIRATION_DAYS');
-  if (exp != null && (exp === NaN || exp < 0 || exp > 3650)) return '密码有效期需在 0–3650 天之间';
+  if (exp != null && (Number.isNaN(exp) || exp < 0 || exp > 3650)) return '密码有效期需在 0–3650 天之间';
   return null;
 }
 
@@ -3892,7 +5125,7 @@ async function saveSystemConfig() {
     items[key] = val;
   }
   if (Object.keys(items).length === 0) {
-    if (msg) msg.textContent = '没有改动';
+    if (msg) { msg.textContent = '没有改动'; msg.style.color = ''; }
     return;
   }
   try {
@@ -3901,8 +5134,10 @@ async function saveSystemConfig() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items }),
     });
-    if (msg) msg.textContent = '已保存';
+    if (msg) { msg.textContent = '已保存'; msg.style.color = ''; }
     showSuccess('配置已保存');
+    _cfgDirty = false;
+    updateCfgDirtyBadge();
     loadSystemConfig();
   } catch (e) {
     if (msg) msg.textContent = '保存失败';
@@ -3918,8 +5153,17 @@ function toggleCfgSecret(id) {
 
 async function generateApiKey() {
   const label = document.getElementById('ak-label').value.trim();
+  const environment = document.getElementById('ak-environment').value;
+  const expiresDays = document.getElementById('ak-expires-days').value;
+  const scopes = [];
+  if (document.getElementById('ak-scope-gateway').checked) scopes.push('gateway');
+  if (document.getElementById('ak-scope-scan').checked) scopes.push('scan');
+  if (!scopes.length) return showToast('至少选择一个作用域', 'warning');
+  let url = '/auth/keys/generate?role=user&label=' + encodeURIComponent(label || 'default') +
+    '&environment=' + encodeURIComponent(environment) + '&scopes=' + encodeURIComponent(scopes.join(','));
+  if (expiresDays) url += '&expires_days=' + encodeURIComponent(expiresDays);
   try {
-    const data = await apiFetch('/auth/keys/generate?role=user&label=' + encodeURIComponent(label || 'default'), { method: 'POST' });
+    const data = await apiFetch(url, { method: 'POST' });
     // 显示"新生成 Key"卡片（带显示/隐藏切换 + 复制 + 关闭）
     showNewApiKeyCard(data);
     document.getElementById('ak-label').value = '';
@@ -3942,6 +5186,7 @@ function showNewApiKeyCard(data) {
       <strong>新 API Key（明文仅显示一次）</strong>
       <span class="badge badge-allow">${escapeHtml(data.key_id || '')}</span>
     </div>
+    <div class="text-muted text-xs mb-8">环境：${escapeHtml(data.environment || 'prod')} · 作用域：${escapeHtml(data.scopes || 'gateway,scan')} · 过期：${data.expires_at ? formatTime(data.expires_at, '永不过期') : '永不过期'}</div>
     <div class="flex gap-8 mb-8" style="align-items:center;">
       <code id="${cardId}-val" style="flex:1;word-break:break-all;font-size:12px;font-family:monospace;background:var(--bg-card);padding:8px 12px;border-radius:6px;border:1px solid var(--border);user-select:all;">${escapeHtml('*'.repeat(48))}</code>
       <button class="btn btn-outline btn-sm" id="${cardId}-toggle" onclick="toggleNewAkVisibility('${cardId}', ${JSON.stringify(data.api_key).replace(/"/g, '&quot;')})" title="显示/隐藏明文">👁</button>
@@ -3963,12 +5208,12 @@ function toggleNewAkVisibility(cardId, apiKey) {
   const btn = document.getElementById(cardId + '-toggle');
   if (_newAkVisible[cardId]) {
     codeEl.textContent = '*'.repeat(48);
-    btn.textContent = '👁';
+    btn.textContent = '◉';
     btn.title = '显示明文';
     _newAkVisible[cardId] = false;
   } else {
     codeEl.textContent = apiKey;
-    btn.textContent = '🙈';
+    btn.textContent = '◌';
     btn.title = '隐藏明文';
     _newAkVisible[cardId] = true;
   }
@@ -4033,15 +5278,18 @@ async function loadApiKeys() {
       <div id="ak-list-body" class="table-wrap" style="overflow-x:auto;margin-top:8px;${expanded ? '' : 'display:none;'}">
         <table class="table" style="font-size:13px;">
           <thead><tr>
-            <th>标签</th><th>角色</th><th>Key 标识</th><th>创建时间</th><th style="text-align:right;">操作</th>
+            <th>标签</th><th>环境</th><th>作用域</th><th>角色</th><th>Key 标识</th><th>创建时间</th><th>过期时间</th><th style="text-align:right;">操作</th>
           </tr></thead>
           <tbody>
             ${keys.map(k => `
               <tr>
                 <td><span style="font-weight:500;">${escapeHtml(k.label || 'default')}</span></td>
+                <td><span class="badge ${k.environment === 'prod' ? 'badge-allow' : 'badge-review'}">${escapeHtml(k.environment || 'prod')}</span></td>
+                <td class="text-muted text-xs">${escapeHtml(k.scopes || 'gateway,scan')}</td>
                 <td><span class="badge ${k.role === 'admin' ? 'badge-block' : 'badge-allow'}">${escapeHtml(k.role)}</span></td>
                 <td><code style="font-size:12px;color:var(--text-muted);">${escapeHtml(k.key_preview || ('ak-••••' + (k.key_id || '').slice(-4)))}</code></td>
                 <td class="text-muted">${formatTime(k.created_at, '-')}</td>
+                <td class="text-muted">${k.expires_at ? formatTime(k.expires_at, '永久') : '永久'}</td>
                 <td style="text-align:right;">
                   <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);" onclick="event.stopPropagation(); revokeApiKey('${escapeHtml(k.key_id || '')}', '${escapeHtml(k.label || '').replace(/'/g, "\\'")}')">撤销</button>
                 </td>
@@ -4195,7 +5443,7 @@ async function loadRagSourceManager() {
   const el = document.getElementById('rag-sources-list');
   if (!el) return;
   try {
-    const data = await apiFetch('/rag/sources', { silent: true });
+    const data = await apiFetch(ragApi('/rag/sources'), { silent: true });
     const sources = data.sources || [];
     window._ragSourcesAll = sources; // 缓存全部来源供搜索过滤
     const q = (document.getElementById('rag-source-search')?.value || '').trim().toLowerCase();
@@ -4226,9 +5474,15 @@ function filterRagSources() {
 }
 
 async function ragDeleteSource(source) {
-  if (!confirm(`确认删除来源 "${source}" 下的全部文档？此操作不可恢复。`)) return;
+  if (!ensureRagWritable()) return;
+  if (_ragMode === 'prod') {
+    const answer = prompt(`【生产知识库】将删除来源 "${source}" 下的全部文档，不可恢复。\n请输入 DELETE 确认：`);
+    if (answer !== 'DELETE') return;
+  } else if (!confirm(`确认删除测试来源 "${source}" 下的全部文档？`)) {
+    return;
+  }
   try {
-    await apiFetch(`/rag/documents/source/${encodeURIComponent(source)}`, { method: 'DELETE' });
+    await apiFetch(ragApi(`/rag/documents/source/${encodeURIComponent(source)}`), { method: 'DELETE' });
     loadRagSourceManager(); loadRagDocuments(); loadRagStats();
     showSuccess('该来源文档已删除');
   } catch (e) { showToast('删除失败: ' + (e.message || '未知错误'), 'error', 3000); }
@@ -4297,24 +5551,41 @@ function renderRulesTable() {
       const scoreCls = r.score >= 0.8 ? 'badge-block' : r.score >= 0.5 ? 'badge-review' : 'badge-allow';
       const typeCls = r.type === 'keyword' ? 'badge-allow' : r.type === 'regex' ? 'badge-review' : 'badge-block';
       const patternShort = (r.pattern || '').length > 60 ? (r.pattern || '').substring(0, 60) + '...' : (r.pattern || '');
-      const nameEscaped = escapeHtml(r.name).replace(/'/g, "\\'");
-      const patternEscaped = escapeHtml(r.pattern || '').replace(/'/g, "\\'");
-      const detectorEscaped = escapeHtml(r.detector).replace(/'/g, "\\'");
-      const typeEscaped = escapeHtml(r.type).replace(/'/g, "\\'");
       return `<tr>
         <td><span class="badge" style="background:var(--primary-light);color:var(--primary);font-size:10px;">${escapeHtml(r.detector)}</span></td>
         <td><strong style="font-size:13px;">${escapeHtml(r.name)}</strong></td>
         <td><span class="badge ${typeCls}">${escapeHtml(r.type)}</span></td>
         <td><span class="badge ${scoreCls}">${(r.score * 100).toFixed(0)}%</span></td>
-        <td><code class="text-mono" style="font-size:11px;cursor:pointer;max-width:400px;display:inline-block;" title="${escapeHtml(r.pattern || '')}" onclick="showRulePattern('${nameEscaped}', '${patternEscaped}')">${escapeHtml(patternShort)}</code></td>
+        <td><code class="text-mono js-rule-pattern" data-rule-index="${i}" style="font-size:11px;cursor:pointer;max-width:400px;display:inline-block;" title="${escapeAttr(r.pattern || '')}">${escapeHtml(patternShort)}</code></td>
         <td>
           <div class="btn-group">
-            <button class="btn btn-outline btn-xs" title="编辑" onclick="openRuleEditModal({name:'${nameEscaped}',detector:'${detectorEscaped}',type:'${typeEscaped}',pattern:'${patternEscaped}',score:${r.score}})">✏️</button>
-            <button class="btn btn-outline btn-xs" title="删除" style="color:var(--danger);" onclick="deleteRuleByName('${nameEscaped}')">🗑️</button>
+            <button class="btn btn-outline btn-xs js-rule-edit" data-rule-index="${i}" title="编辑">✏️</button>
+            <button class="btn btn-outline btn-xs js-rule-delete" data-rule-index="${i}" title="删除" style="color:var(--danger);">删除</button>
           </div>
         </td>
       </tr>`;
     }).join('');
+
+    // 不使用内联 onclick 拼接规则文本：正则中的反斜杠/引号会破坏 JS 字符串，
+    // 也会形成属性注入。改为 data-index + 事件委托，参数始终是原始对象。
+    tbody.querySelectorAll('.js-rule-pattern').forEach(el => {
+      el.addEventListener('click', () => {
+        const rule = pageItems[Number(el.dataset.ruleIndex)];
+        if (rule) showRulePattern(rule.name, rule.pattern || '');
+      });
+    });
+    tbody.querySelectorAll('.js-rule-edit').forEach(el => {
+      el.addEventListener('click', () => {
+        const rule = pageItems[Number(el.dataset.ruleIndex)];
+        if (rule) openRuleEditModal(rule);
+      });
+    });
+    tbody.querySelectorAll('.js-rule-delete').forEach(el => {
+      el.addEventListener('click', () => {
+        const rule = pageItems[Number(el.dataset.ruleIndex)];
+        if (rule) deleteRuleByName(rule.name);
+      });
+    });
   }
   renderPagination('rules-pagination', 'rules');
 }
@@ -4329,7 +5600,7 @@ function openRuleEditModal(rule) {
   document.getElementById('rule-edit-title').textContent = rule ? '编辑规则: ' + rule.name : '新增规则';
 
   // 填充检测器下拉
-  const detectors = ['InjectionDetector', 'JailbreakDetector', 'PromptLeakDetector', 'MemoryPoisoningDetector', 'ToolInjectionDetector'];
+  const detectors = ['InjectionDetector', 'JailbreakDetector', 'PromptLeakDetector', 'MemoryPoisoningDetector', 'ToolInjectionDetector', 'AdversarialSuffixDetector'];
   const sel = document.getElementById('rule-edit-detector');
   sel.innerHTML = detectors.map(d => `<option value="${d}">${d}</option>`).join('');
   if (rule && rule.detector) sel.value = rule.detector;
@@ -4371,7 +5642,7 @@ async function saveRuleFromModal() {
   const body = { detector, name, type, pattern, score };
 
   saveBtn.disabled = true;
-  saveBtn.textContent = '⏳ 保存中...';
+  saveBtn.textContent = '保存中...';
   try {
     if (isEdit) {
       await apiFetch('/rules/' + encodeURIComponent(_ruleEditOriginalName), {
@@ -4420,14 +5691,14 @@ function showRulePattern(name, pattern) {
 
 async function reloadRules() {
   const btn = document.querySelector('#page-rules .btn-outline');
-  btn.disabled = true; btn.textContent = '⏳ 加载中...';
+  btn.disabled = true; btn.textContent = '加载中...';
   try {
     await apiFetch('/rules/reload', { method: 'POST' });
     showSuccess('规则已热加载');
     await loadRules();
-    btn.textContent = '🔄 热加载规则';
+    btn.textContent = '热加载规则';
   } catch (e) {
-    btn.textContent = '🔄 热加载规则';
+    btn.textContent = '热加载规则';
     showToast('规则热加载失败', 'error', 3000);
   }
   btn.disabled = false;
@@ -4467,7 +5738,7 @@ function renderLLMConfigsTable() {
           ${enabledHtml}
           <button class="btn btn-outline btn-xs" onclick="testLLMConfig(${c.id})" title="测试连接">⚡</button>
           <button class="btn btn-outline btn-xs" onclick="openLLMConfigModal(${c.id})" title="编辑">✏️</button>
-          <button class="btn btn-outline btn-xs" style="color:var(--danger);" onclick="deleteLLMConfig(${c.id})" title="删除">🗑️</button>
+          <button class="btn btn-outline btn-xs" style="color:var(--danger);" onclick="deleteLLMConfig(${c.id})" title="删除">删除</button>
         </div>
       </td>
     </tr>`;
@@ -4645,11 +5916,11 @@ function _renderMCPButton(running, info) {
   _mcpRunning = !!running;
   if (_mcpRunning) {
     var port = (info && info.port) ? info.port : 9100;
-    btn.textContent = '⏹ 停止 MCP 服务 (' + port + ')';
+    btn.textContent = '停止 MCP 服务 (' + port + ')';
     btn.classList.remove('btn-outline');
     btn.classList.add('btn-primary');
   } else {
-    btn.textContent = '▶ 启动 MCP 服务';
+    btn.textContent = '启动 MCP 服务';
     btn.classList.add('btn-outline');
     btn.classList.remove('btn-primary');
   }
@@ -4704,12 +5975,6 @@ function _initLLMPage() {
 
 // ═══════════════════════════════════════════════ Model Selector（安全扫描 / Agent 安全）
 var _selectedModels = { scan: null, agent: null };
-
-async function initModelSelectors() {
-  // 初始化 scan 和 agent 上下文的模型选择器
-  await initModelSelector('scan');
-  await initModelSelector('agent');
-}
 
 async function initModelSelector(context) {
   try {

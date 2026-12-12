@@ -1,0 +1,56 @@
+# Aegis Guard 仅防护模式依赖（无 RAG / 无评测 / 无 Agent 可选重依赖）
+#
+# 用途：只需要 OpenAI 兼容网关 + /scan + 审计的控制面部署。
+# 该模式不需要 chromadb、llama-index、torch、transformers、sentence-transformers、
+# deepeval、promptfoo；对应功能通过 FEATURE_RAG=false / FEATURE_EVALUATION=false 关闭。
+#
+# 安装：
+#   pip install -r requirements-protection.txt
+#
+# 后续需要 RAG / 评测 / Agent 时，再安装完整 requirements.txt。
+# 注意：本文件是核心子集，版本需与 requirements.txt 保持一致。
+
+# ── Web 框架 ──────────────────────────────────────────────────
+fastapi==0.121.2
+uvicorn[standard]==0.38.0
+starlette==0.49.3
+python-multipart==0.0.32
+
+# ── 数据校验 / 配置 ──────────────────────────────────────────
+pydantic==2.12.4
+python-dotenv==1.2.1
+PyYAML==6.0.3
+
+# ── 数据库 ────────────────────────────────────────────────────
+SQLAlchemy==2.0.51
+alembic==1.13.3
+aiosqlite==0.22.1
+
+# ── 认证 / 加密 ──────────────────────────────────────────────
+bcrypt==5.0.0
+PyJWT==2.10.1
+
+# ── 安全扫描 / HTTP ──────────────────────────────────────────
+langchain-core==1.4.9             # security/llm_judge.py 的消息类型
+httpx==0.27.2                     # 网关转发、SSRF 防护
+ftfy==6.3.1                       # Unicode 规范化
+sqlparse==0.5.3                   # MCP SQL 注入语义校验
+
+# ── Agent / LLM（保留；不需要 Agent 时可裁剪） ──────────────
+openai==2.46.0
+langchain-openai==1.3.5
+langgraph==1.2.9
+langgraph-checkpoint-sqlite==3.1.0
+mcp==2.3.0
+
+# ── 可选：需要 RAG 时再安装（体积较大） ──────────────────────
+# chromadb==1.5.9
+# llama-index-core==0.14.23
+# llama-index-vector-stores-chroma==0.5.5
+# transformers==5.14.1
+# tokenizers==0.22.2
+# scikit-learn==1.7.2
+# scipy==1.15.3
+# huggingface-hub==1.16.1
+# PyPDF2==3.0.1
+# sentence-transformers==5.6.0

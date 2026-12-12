@@ -24,6 +24,9 @@ class ApprovalRequest:
     created_at: datetime
     status: ApprovalStatus = ApprovalStatus.PENDING
     reviewer_note: str = ""
+    scope: str = "prompt"
+    tool_name: str = ""
+    args_hash: str = ""
 
 
 def _record_to_request(r: ApprovalRecord) -> ApprovalRequest:
@@ -36,6 +39,9 @@ def _record_to_request(r: ApprovalRecord) -> ApprovalRequest:
         created_at=r.created_at,
         status=ApprovalStatus(r.status),
         reviewer_note=r.reviewer_note,
+        scope=getattr(r, "scope", "prompt") or "prompt",
+        tool_name=getattr(r, "tool_name", "") or "",
+        args_hash=getattr(r, "args_hash", "") or "",
     )
 
 
@@ -48,6 +54,9 @@ class HumanApprovalManager:
         user_input: str,
         risk_score: float,
         reason: str,
+        scope: str = "prompt",
+        tool_name: str = "",
+        args_hash: str = "",
     ) -> ApprovalRequest:
         db = SessionLocal()
         try:
@@ -58,6 +67,9 @@ class HumanApprovalManager:
                 user_input=user_input,
                 risk_score=risk_score,
                 reason=reason,
+                scope=scope,
+                tool_name=tool_name,
+                args_hash=args_hash,
                 status="pending",
             )
             db.add(record)

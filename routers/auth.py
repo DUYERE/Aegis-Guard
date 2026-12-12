@@ -1,4 +1,6 @@
 """用户认证路由：/login、/logout、/me、/change-password、/users、/auth/keys。"""
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -316,20 +318,38 @@ def admin_unlock_account(
 def auth_generate_key(
     role: str = Query("user"),
     label: str = Query(""),
+    environment: str = Query("prod", description="prod / test / dev"),
+    scopes: str = Query("gateway,scan", description="逗号分隔：gateway,scan"),
+    expires_days: Optional[int] = Query(None, ge=1, le=3650, description="有效天数，留空永不过期"),
     _user=Depends(require_user_admin),
     db: Session = Depends(get_db),
 ):
     label = (label or "").strip()
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(days=expires_days)
+        if expires_days
+        else None
+    )
     try:
-        raw_key, key_id = generate_api_key(db, role=role, label=label)
+        raw_key, key_id = generate_api_key(
+            db,
+            role=role,
+            label=label,
+            environment=environment,
+            scopes=scopes,
+            expires_at=expires_at,
+        )
     except ValueError as exc:
-        # label 重复时返回 400，前端 apiFetch 会自动 toast 错误信息
+        # label 重复或参数非法时返回 400，前端 apiFetch 会自动 toast 错误信息
         raise HTTPException(status_code=400, detail=str(exc))
     return {
         "api_key": raw_key,
         "key_id": key_id,
         "role": role,
         "label": label,
+        "environment": environment,
+        "scopes": scopes,
+        "expires_at": int(expires_at.timestamp()) if expires_at else None,
         "warning": "请立即复制保存，关闭后明文将不再显示。",
     }
 

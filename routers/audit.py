@@ -6,13 +6,26 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from audit.logger import AuditLogger
+from audit.logger import AuditLogger, AUDIT_SOURCES, audit_source_label, normalize_audit_source
 from core.utils import _parse_audit_date_range
 from database.models import AuditLog, get_db
 from security.ops.exporter import DataExporter
 from security.user_auth import require_login, require_user_admin, User
 
 router = APIRouter(prefix="/audit", tags=["audit"])
+
+
+def _parse_audit_source(source: Optional[str]) -> Optional[str]:
+    """校验来源过滤参数；all / 空值表示不过滤。"""
+    if not source or source.lower() == "all":
+        return None
+    normalized = source.strip().lower()
+    if normalized not in AUDIT_SOURCES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"source 参数必须为 {'/'.join(AUDIT_SOURCES)} 或 all",
+        )
+    return normalized
 
 
 def _serialize_log_summary(log: AuditLog) -> dict:
@@ -23,6 +36,8 @@ def _serialize_log_summary(log: AuditLog) -> dict:
         "user_id": log.user_id,
         "client_ip": log.client_ip,
         "session_id": log.session_id,
+        "source": normalize_audit_source(log.source),
+        "source_label": audit_source_label(log.source),
         "rule_risk": log.rule_risk,
         "llm_risk": log.llm_risk,
         "final_risk": log.final_risk,
@@ -48,6 +63,8 @@ def _serialize_log_detail(log: AuditLog) -> dict:
         "user_id": log.user_id,
         "client_ip": log.client_ip,
         "session_id": log.session_id,
+        "source": normalize_audit_source(log.source),
+        "source_label": audit_source_label(log.source),
         "rule_risk": log.rule_risk,
         "llm_risk": log.llm_risk,
         "final_risk": log.final_risk,
@@ -75,12 +92,17 @@ def get_audit_logs(
     offset: int = Query(0, ge=0),
     action: Optional[str] = Query(None),
     min_risk: Optional[float] = Query(None, ge=0, le=1),
+    q: Optional[str] = Query(None, max_length=200, description="按 Prompt 关键词搜索"),
     audit_status: Optional[str] = Query(
         None,
         description="审核状态过滤：pending/approved/rejected。仅返回 action=REVIEW 的相关记录。",
     ),
     start_date: Optional[str] = Query(None, description="开始日期 (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="结束日期 (YYYY-MM-DD)"),
+    source: Optional[str] = Query(
+        None,
+        description="来源过滤：gateway/scan/agent/rag/evaluation/unknown/all",
+    ),
 ):
     # 租户隔离：非管理员仅能查看自己的审计日志，管理员可查看全部
     # 修复（L-002）：AuditLog.user_id 实际存储的是 username 字符串（见 audit/logger.log_scan
@@ -91,10 +113,18 @@ def get_audit_logs(
     if not is_admin:
         query = query.filter(AuditLog.user_id == current_user.username)
 
+    source_filter = _parse_audit_source(source)
+    if source_filter == "unknown":
+        query = query.filter((AuditLog.source == "unknown") | (AuditLog.source.is_(None)))
+    elif source_filter:
+        query = query.filter(AuditLog.source == source_filter)
+
     if action:
         query = query.filter(AuditLog.action == action.upper())
     if min_risk is not None:
         query = query.filter(AuditLog.final_risk >= min_risk)
+    if q and q.strip():
+        query = query.filter(AuditLog.prompt.contains(q.strip()))
     if audit_status:
         status = audit_status.lower()
         # 枚举校验：非法值返回 400，避免静默通过导致过滤语义错误
@@ -189,8 +219,7 @@ def review_audit_log(
     try:
         from core.instances import get_dashboard_cache
         cache = get_dashboard_cache()
-        cache["data"] = None
-        cache["timestamp"] = 0.0
+        cache.get("entries", {}).clear()
     except Exception:
         pass
 
@@ -208,8 +237,10 @@ def get_audit_stats(
     db: Session = Depends(get_db),
     _admin: User = Depends(require_user_admin),
     days: int = Query(7, ge=1, le=365),
+    source: Optional[str] = Query(None, description="来源过滤，默认全部"),
 ):
-    return AuditLogger.get_stats(db, days=days)
+    source_filter = _parse_audit_source(source)
+    return AuditLogger.get_stats(db, days=days, source=source_filter)
 
 
 @router.get("/export/csv")
@@ -219,9 +250,13 @@ def export_audit_csv(
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     limit: int = Query(10000, ge=1, le=100000, description="单次导出上限"),
+    source: Optional[str] = Query(None, description="来源过滤，默认全部"),
+    q: Optional[str] = Query(None, max_length=200, description="按 Prompt 关键词搜索"),
 ):
     sd, ed = _parse_audit_date_range(start_date, end_date)
-    filename, content = DataExporter.export_audit_csv(db, sd, ed, limit=limit)
+    filename, content = DataExporter.export_audit_csv(
+        db, sd, ed, limit=limit, source=_parse_audit_source(source), q=q
+    )
     return Response(
         content=content,
         media_type="text/csv",
@@ -236,9 +271,13 @@ def export_audit_json(
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     limit: int = Query(10000, ge=1, le=100000, description="单次导出上限"),
+    source: Optional[str] = Query(None, description="来源过滤，默认全部"),
+    q: Optional[str] = Query(None, max_length=200, description="按 Prompt 关键词搜索"),
 ):
     sd, ed = _parse_audit_date_range(start_date, end_date)
-    filename, content = DataExporter.export_audit_json(db, sd, ed, limit=limit)
+    filename, content = DataExporter.export_audit_json(
+        db, sd, ed, limit=limit, source=_parse_audit_source(source), q=q
+    )
     return Response(
         content=content,
         media_type="application/json",

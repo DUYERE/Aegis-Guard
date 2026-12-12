@@ -98,14 +98,18 @@ def build_agent_graph():
         {"human_approval": "human_approval", "response": "response", "agent_llm": "agent_llm"},
     )
 
-    # human_approval → 审批通过后进入 Agent LLM（继续决策 / 执行工具 / 作答）
+    # human_approval → 审批通过后进入 Agent LLM；拒绝则直接进入 response。
+    # 之前该路由恒返回 agent_llm，即使 human_approval_node 已返回 action=BLOCK，
+    # 被拒绝的恶意 prompt 仍会送进 LLM。
     def route_after_approval(state: dict) -> str:
+        if state.get("action") == "BLOCK" or state.get("blocked"):
+            return "response"
         return "agent_llm"
 
     builder.add_conditional_edges(
         "human_approval",
         route_after_approval,
-        {"agent_llm": "agent_llm"},
+        {"response": "response", "agent_llm": "agent_llm"},
     )
 
     # Agent LLM → 选定工具则执行，否则产出最终回复
@@ -154,11 +158,20 @@ def run_agent(user_input: str, thread_id: str = "default", approval_id: str = ""
         "tool_call_id": "",
         "tool_iteration": 0,
         "response": "",  # 最终回复（由 agent_llm 产出）
-        # H1 修复：每次新运行显式清空审批状态，避免 checkpoint 跨次保留上一轮的
-        # approval_status='approved' 触发 force_execute=True 跳过 REVIEW 闸门。
+        # H1 修复：每次新运行显式清空审批状态与审批 ID，避免 checkpoint 跨次保留
+        # 上一轮的 approval_status / approval_id 触发 force_execute 或直接跳过 interrupt。
         # （下方 approval_id 恢复逻辑会在需要时重新置位。）
+        "approval_id": "",
         "approval_status": "",
+        "approval_scope": "",
+        "prompt_approved": False,
+        "approved_tool": "",
+        "approved_args_hash": "",
         "approved": False,
+        "cumulative_risk": 0.0,
+        "escalation": False,
+        "recent_risk_scores": [],
+        "judge": None,
     }
 
     # ── 恢复模式判定 ──────────────────────────────────────────
@@ -170,15 +183,52 @@ def run_agent(user_input: str, thread_id: str = "default", approval_id: str = ""
         initial_state["approval_id"] = approval_id
         req = approval_manager.get(approval_id)
         resume_decision = None
+        if req and req.thread_id != thread_id:
+            # 审批记录只能在自己的会话线程内恢复，防止拿别的线程的 approval_id
+            # 复用工具/提示词审批。
+            logging.getLogger("ai-security").warning(
+                "approval resume: approval %s belongs to thread %s, not %s",
+                approval_id, req.thread_id, thread_id,
+            )
+            req = None
         if req:
             from agent.human_approval import ApprovalStatus
+            scope = getattr(req, "scope", "prompt") or "prompt"
+            if scope == "tool" and req.user_input != user_input:
+                # 工具审批也只对产生它的 prompt 有效；同一会话换了 prompt
+                # 不能再拿旧 approval_id 直接执行。
+                logging.getLogger("ai-security").warning(
+                    "approval resume: tool approval %s prompt mismatch", approval_id
+                )
+                req = None
+            initial_state["approval_scope"] = scope
             if req.status == ApprovalStatus.APPROVED:
-                initial_state["approval_status"] = "approved"
+                if scope == "tool":
+                    initial_state["approval_status"] = "tool_approved"
+                    initial_state["approved_tool"] = getattr(req, "tool_name", "") or ""
+                    initial_state["approved_args_hash"] = getattr(req, "args_hash", "") or ""
+                else:
+                    initial_state["approval_status"] = "prompt_approved"
+                    initial_state["prompt_approved"] = True
                 initial_state["approved"] = True
-                resume_decision = {"approved": True, "approval_status": "approved", "note": req.reviewer_note or ""}
+                resume_decision = {
+                    "approved": True,
+                    "approval_status": initial_state["approval_status"],
+                    "approval_scope": scope,
+                    "tool_name": getattr(req, "tool_name", "") or "",
+                    "args_hash": getattr(req, "args_hash", "") or "",
+                    "note": req.reviewer_note or "",
+                }
             elif req.status == ApprovalStatus.REJECTED:
                 initial_state["approval_status"] = "rejected"
-                resume_decision = {"approved": False, "approval_status": "rejected", "note": req.reviewer_note or ""}
+                resume_decision = {
+                    "approved": False,
+                    "approval_status": "rejected",
+                    "approval_scope": scope,
+                    "tool_name": getattr(req, "tool_name", "") or "",
+                    "args_hash": getattr(req, "args_hash", "") or "",
+                    "note": req.reviewer_note or "",
+                }
 
         if resume_decision is not None:
             # 检查该线程是否停在 interrupt 点（有 pending next 节点）

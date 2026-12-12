@@ -14,7 +14,17 @@ class AgentState(TypedDict):
     response: str
     blocked: bool
     approval_id: str
-    approval_status: str
+    approval_status: str  # prompt_approved / tool_approved / rejected
+    approval_scope: str  # prompt / tool / ""
+    prompt_approved: bool
+    approved_tool: str
+    approved_args_hash: str
+    approved: bool
+    # ── 多轮风险与 LLM 评审结果 ──
+    cumulative_risk: float
+    escalation: bool
+    recent_risk_scores: list[float]
+    judge: Optional[dict]
     memory_context: str
     memory_history_count: int
     memory_thread_id: str
