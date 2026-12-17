@@ -9,7 +9,44 @@ from sqlalchemy.orm import Session
 from database.models import AuditLog
 
 
-from audit.logger import AuditLogger, normalize_audit_source
+from audit.logger import AuditLogger, normalize_audit_source, normalize_enforcement_status
+
+
+def _apply_audit_filters(
+    query,
+    *,
+    source: str | None = None,
+    q: str | None = None,
+    action: str | None = None,
+    audit_status: str | None = None,
+    feedback: str | None = None,
+):
+    """为审计日志导出应用与 /audit/logs 一致的筛选条件。"""
+    if q and q.strip():
+        query = query.filter(AuditLog.prompt.contains(q.strip()))
+    if source:
+        if source == "unknown":
+            query = query.filter((AuditLog.source == "unknown") | (AuditLog.source.is_(None)))
+        else:
+            query = query.filter(AuditLog.source == source)
+    if action:
+        query = query.filter(AuditLog.action == action.upper())
+    if audit_status:
+        status = audit_status.lower()
+        if status == "pending":
+            query = query.filter(
+                AuditLog.action == "REVIEW",
+                (AuditLog.audit_status.is_(None)) | (AuditLog.audit_status == "pending"),
+            )
+        elif status in ("approved", "rejected"):
+            query = query.filter(AuditLog.action == "REVIEW", AuditLog.audit_status == status)
+    if feedback:
+        fb = feedback.lower()
+        if fb == "unmarked":
+            query = query.filter((AuditLog.feedback.is_(None)) | (AuditLog.feedback == ""))
+        elif fb in ("false_positive", "false_negative", "confirmed"):
+            query = query.filter(AuditLog.feedback == fb)
+    return query
 
 
 def _sanitize_csv_cell(value) -> str:
@@ -35,6 +72,9 @@ class DataExporter:
         limit: int = 10000,
         source: str | None = None,
         q: str | None = None,
+        action: str | None = None,
+        audit_status: str | None = None,
+        feedback: str | None = None,
     ) -> tuple[str, bytes]:
         """导出审计日志为 CSV 格式。返回 (filename, content)。"""
         query = db.query(AuditLog)
@@ -42,13 +82,10 @@ class DataExporter:
             query = query.filter(AuditLog.created_at >= start_date)
         if end_date:
             query = query.filter(AuditLog.created_at <= end_date)
-        if q and q.strip():
-            query = query.filter(AuditLog.prompt.contains(q.strip()))
-        if source:
-            if source == "unknown":
-                query = query.filter((AuditLog.source == "unknown") | (AuditLog.source.is_(None)))
-            else:
-                query = query.filter(AuditLog.source == source)
+        query = _apply_audit_filters(
+            query, source=source, q=q, action=action,
+            audit_status=audit_status, feedback=feedback,
+        )
 
         logs = query.order_by(AuditLog.created_at.desc()).limit(limit).all()
 
@@ -57,8 +94,10 @@ class DataExporter:
         writer.writerow([
             "ID", "时间", "来源", "Prompt", "用户ID", "IP", "会话ID",
             "规则风险", "LLM风险", "综合风险", "操作", "原因", "匹配规则", "延迟(ms)",
+            "执行状态", "审核状态", "判定反馈", "反馈备注",
         ])
         for log in logs:
+            audit_status_value = log.audit_status or ("pending" if log.action == "REVIEW" else "n/a")
             # 对用户可控字段做 CSV 公式注入防护
             writer.writerow([
                 log.id,
@@ -75,6 +114,10 @@ class DataExporter:
                 _sanitize_csv_cell(log.reason),
                 _sanitize_csv_cell(log.matched_rules),
                 log.latency_ms,
+                normalize_enforcement_status(log.enforcement_status),
+                audit_status_value,
+                log.feedback or "",
+                _sanitize_csv_cell(log.feedback_note or ""),
             ])
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -89,6 +132,9 @@ class DataExporter:
         limit: int = 10000,
         source: str | None = None,
         q: str | None = None,
+        action: str | None = None,
+        audit_status: str | None = None,
+        feedback: str | None = None,
     ) -> tuple[str, bytes]:
         """导出审计日志为 JSON 格式。"""
         query = db.query(AuditLog)
@@ -96,13 +142,10 @@ class DataExporter:
             query = query.filter(AuditLog.created_at >= start_date)
         if end_date:
             query = query.filter(AuditLog.created_at <= end_date)
-        if q and q.strip():
-            query = query.filter(AuditLog.prompt.contains(q.strip()))
-        if source:
-            if source == "unknown":
-                query = query.filter((AuditLog.source == "unknown") | (AuditLog.source.is_(None)))
-            else:
-                query = query.filter(AuditLog.source == source)
+        query = _apply_audit_filters(
+            query, source=source, q=q, action=action,
+            audit_status=audit_status, feedback=feedback,
+        )
 
         logs = query.order_by(AuditLog.created_at.desc()).limit(limit).all()
 
@@ -123,6 +166,15 @@ class DataExporter:
                 "reason": log.reason,
                 "matched_rules": log.matched_rules,
                 "latency_ms": log.latency_ms,
+                "enforcement_status": normalize_enforcement_status(log.enforcement_status),
+                "audit_status": log.audit_status or ("pending" if log.action == "REVIEW" else "n/a"),
+                "auditor_id": log.auditor_id,
+                "auditor_note": log.auditor_note or "",
+                "audited_at": AuditLogger.format_utc(log.audited_at) if log.audited_at else None,
+                "feedback": log.feedback or "",
+                "feedback_note": log.feedback_note or "",
+                "feedback_by": log.feedback_by or "",
+                "feedback_at": AuditLogger.format_utc(log.feedback_at) if log.feedback_at else None,
             })
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

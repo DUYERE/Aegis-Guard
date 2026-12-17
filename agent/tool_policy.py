@@ -60,7 +60,7 @@ class ToolPolicyEngine:
         if risk_level == "high" and user_role != "admin":
             return {
                 "allowed": False,
-                "reason": f"Tool '{tool_name}' is high-risk, requires admin role.",
+                "reason": f"Tool '{tool_name}' is high-risk, requires human approval.",
                 "requires_approval": True,
             }
 

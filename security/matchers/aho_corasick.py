@@ -39,24 +39,29 @@ class AhoCorasick:
             self.add_pattern(p)
 
     def build(self) -> None:
-        """构建 failure 和 output 函数（线程安全，幂等）。"""
+        """构建 failure 和 output 函数（线程安全，幂等）。
+
+        BFS 使用「节点 → 子边」邻接表，避免每个出队节点都遍历全量 _goto
+        （原实现是 O(V×E)，规则集较大时首次构建/热加载会卡顿数百毫秒）。
+        """
         if self._built:
             return
         with self._build_lock:
             if self._built:
                 return
             queue: deque[int] = deque()
+            children: dict[int, list[tuple[str, int]]] = {}
 
-            for (n, _ch), child in list(self._goto.items()):
+            for (n, ch), child in self._goto.items():
                 if n == 0:
                     self._fail[child] = 0
                     queue.append(child)
+                else:
+                    children.setdefault(n, []).append((ch, child))
 
             while queue:
                 r = queue.popleft()
-                for (n, ch), s in list(self._goto.items()):
-                    if n != r:
-                        continue
+                for ch, s in children.get(r, ()):
                     queue.append(s)
                     state = self._fail.get(r, 0)
                     while state != 0 and (state, ch) not in self._goto:

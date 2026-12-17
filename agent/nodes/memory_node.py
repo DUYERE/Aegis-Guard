@@ -17,7 +17,8 @@ class ConversationMemory:
         self._max_history = max_history
 
     def add(self, thread_id: str, role: str, content: str, metadata: dict = None,
-            risk_score: float = 0.0, action: str = "ALLOW", detections: list = None):
+            risk_score: float = 0.0, action: str = "ALLOW", detections: list = None,
+            trace_id: str = ""):
         db = SessionLocal()
         try:
             # 去重守卫：避免同一用户消息在短时间（5s）内被重复落库。
@@ -42,6 +43,7 @@ class ConversationMemory:
                 role=role,
                 content=content,
                 metadata_json=json.dumps(metadata or {}, ensure_ascii=False),
+                trace_id=(trace_id or "")[:64],
                 risk_score=risk_score,
                 action=action,
                 detections_json=json.dumps(detections or [], ensure_ascii=False),

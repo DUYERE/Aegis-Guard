@@ -1,4 +1,5 @@
 """Prompt 扫描路由：/scan、/scan/batch。"""
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -60,6 +61,7 @@ def scan_prompt(
 
     scan_llm = _get_scan_llm(model_id)
     context = get_pipeline().run(request_data.prompt, llm=scan_llm)
+    trace_id = uuid.uuid4().hex
 
     AuditLogger.log_scan(
         db,
@@ -68,6 +70,8 @@ def scan_prompt(
         client_ip=client_ip,
         session_id=session_id,
         source="scan",
+        trace_id=trace_id,
+        enforcement_status="observed",
     )
 
     _emit_ws_event({
@@ -99,6 +103,7 @@ def scan_prompt(
         judge=context.judge.model_dump(),
         detections=[d.model_dump() for d in context.detections],
         latency_ms=context.latency_ms,
+        trace_id=trace_id,
     )
 
 
@@ -123,13 +128,24 @@ def batch_scan(
             continue
 
         context = get_pipeline().run(prompt)
-        AuditLogger.log_scan(db, context, user_id=user_id, client_ip=client_ip, session_id=session_id, source="scan")
+        trace_id = uuid.uuid4().hex
+        AuditLogger.log_scan(
+            db,
+            context,
+            user_id=user_id,
+            client_ip=client_ip,
+            session_id=session_id,
+            source="scan",
+            trace_id=trace_id,
+            enforcement_status="observed",
+        )
         results.append({
             "prompt": prompt[:80],
             "action": context.policy.action,
             "risk": context.risk.overall_score,
             "reason": context.policy.reason,
             "latency_ms": context.latency_ms,
+            "trace_id": trace_id,
         })
 
     return {"total": len(body.prompts), "results": results}
@@ -155,6 +171,12 @@ async def scan_output(
         raise HTTPException(status_code=400, detail="output cannot be empty")
     if len(body.output) > body.max_length:
         raise HTTPException(status_code=400, detail=f"output exceeds max length {body.max_length}")
+    # 脱敏策略只支持这三种；此前传入非法值会静默降级为 mask，调用方以为换了策略其实没有。
+    if body.strategy not in ("mask", "hash", "mask_tail"):
+        raise HTTPException(
+            status_code=422,
+            detail="strategy must be one of: mask, hash, mask_tail",
+        )
 
     result = _scan_output(body.output, strategy=body.strategy)
     return {

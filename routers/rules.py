@@ -1,13 +1,10 @@
 """规则管理路由：/rules/*。"""
-import importlib
 import logging
-import sys
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 
-from core.instances import get_pipeline
 from core.schemas import RuleCreateRequest, RuleUpdateRequest
-from core.utils import _apply_rule_change_and_reload, _find_rule_in_files
+from core.utils import _apply_rule_change_and_reload, _find_rule_in_files, _reload_security_rules
 from security.rule_repository import DETECTOR_TO_FILE, RuleRepository
 from security.user_auth import require_login, require_user_admin, User
 
@@ -43,10 +40,10 @@ def list_rules(_user: User = Depends(require_login)):
 
     # 真实注册的检测器总数（含无 yaml 规则的检测器，如 EncodingBypassDetector）
     # 前端"检测器"统计卡片用此值，避免与规则去重数不一致。
-    detectors_total = 0
+    # 不再实例化整套 PromptScanner（那会加载 YAML 并构建 AC 自动机）。
     try:
         from security.prompt_scanner import PromptScanner
-        detectors_total = len(PromptScanner().detectors)
+        detectors_total = PromptScanner.detector_count()
     except Exception as exc:
         logger.warning("Failed to count registered detectors: %s", exc)
         detectors_total = len(set(r["detector"] for r in all_rules))
@@ -63,33 +60,14 @@ def list_rules(_user: User = Depends(require_login)):
 def reload_rules(_admin: User = Depends(require_user_admin)):
     """热加载所有安全规则（无需重启服务）。"""
     rule_files = ["injection", "jailbreak", "prompt_leak", "memory_poisoning", "tool_injection", "adversarial_suffix"]
-    modules_to_reload = [
-        "security.detectors.injection",
-        "security.detectors.jailbreak",
-        "security.detectors.prompt_leak",
-        "security.detectors.memory_poisoning",
-        "security.detectors.tool_injection",
-        "security.detectors.adversarial_suffix",
-        "security.detectors.encoding_bypass",
-    ]
+
+    # 统一热加载：刷新规则仓库/检测器并同步更新主 pipeline 与网关 rules-only pipeline
+    _reload_security_rules()
 
     reloaded = []
-    for mod_name in modules_to_reload:
-        if mod_name in sys.modules:
-            importlib.reload(sys.modules[mod_name])
-    if "security.rule_repository" in sys.modules:
-        importlib.reload(sys.modules["security.rule_repository"])
-    if "security.rule" in sys.modules:
-        importlib.reload(sys.modules["security.rule"])
-
     for rule_file in rule_files:
         rules = RuleRepository.load(rule_file)
         reloaded.append({"file": f"security/rules/{rule_file}.yaml", "count": len(rules)})
-
-    if "security.prompt_scanner" in sys.modules:
-        importlib.reload(sys.modules["security.prompt_scanner"])
-    from security.prompt_scanner import PromptScanner
-    get_pipeline().scanner = PromptScanner()
 
     # 同步热加载 RAG 扫描规则（rag/rules.yaml）
     try:
@@ -101,6 +79,77 @@ def reload_rules(_admin: User = Depends(require_user_admin)):
         reloaded.append({"file": "rag/rules.yaml", "error": str(exc)})
 
     return {"status": "reloaded", "details": reloaded}
+
+
+@router.post("/trial")
+def trial_rules(payload: dict = Body(...), _user: User = Depends(require_login)):
+    """规则试跑：用当前已加载的规则集扫描一段文本，返回命中规则与判定结果。"""
+    text = str(payload.get("text") or payload.get("prompt") or "")
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="text 不能为空")
+    if len(text) > 20000:
+        raise HTTPException(status_code=400, detail="text 过长（上限 20000 字符）")
+    detector_filter = str(payload.get("detector") or "").strip()
+    rule_filter = str(payload.get("rule_name") or "").strip()
+    try:
+        from core.instances import get_rules_pipeline
+        context = get_rules_pipeline().run(text)
+    except Exception as exc:
+        logger.exception("Rule trial failed")
+        raise HTTPException(status_code=500, detail=f"规则试跑失败: {exc}") from exc
+
+    detections = []
+    matched_rules = []
+    seen = set()
+    for det in getattr(context, "detections", None) or []:
+        det_name = getattr(det, "detector", "") or ""
+        det_rules = list(getattr(det, "matched_rules", None) or [])
+        if detector_filter and det_name != detector_filter:
+            continue
+        if rule_filter and rule_filter not in det_rules:
+            continue
+        if not getattr(det, "risk", False) and not det_rules:
+            continue
+        det_dict = {
+            "detector": det_name,
+            "score": float(getattr(det, "score", 0.0) or 0.0),
+            "risk": bool(getattr(det, "risk", False)),
+            "reason": getattr(det, "reason", "") or "",
+            "matched_rules": det_rules,
+        }
+        detections.append(det_dict)
+        for name in det_rules:
+            if name not in seen:
+                seen.add(name)
+                matched_rules.append(name)
+    def _overall_score(value) -> float:
+        """兼容 float / RiskReport / PolicyDecision 三种分值载体。"""
+        if value is None:
+            return 0.0
+        if isinstance(value, (int, float)):
+            return float(value)
+        return float(getattr(value, "overall_score", getattr(value, "risk_score", 0.0)) or 0.0)
+
+    if detector_filter or rule_filter:
+        max_score = max((d["score"] for d in detections), default=0.0)
+        risk_score = round(max_score, 4)
+        action = "BLOCK" if risk_score >= 0.8 else ("REVIEW" if risk_score >= 0.5 else "ALLOW")
+    else:
+        policy = getattr(context, "policy", None)
+        risk_score = _overall_score(policy)
+        if not risk_score:
+            risk_score = _overall_score(getattr(context, "risk", None))
+        action = str(getattr(policy, "action", "ALLOW") or "ALLOW")
+
+    return {
+        "action": action,
+        "risk_score": round(risk_score, 4),
+        "rule_risk": round(_overall_score(getattr(context, "rule_risk", None)), 4),
+        "reason": str(getattr(getattr(context, "policy", None), "reason", "") or ""),
+        "latency_ms": round(float(getattr(context, "latency_ms", 0.0) or 0.0), 2),
+        "matched_rules": matched_rules,
+        "detections": detections,
+    }
 
 
 @router.post("")

@@ -16,7 +16,7 @@ def features():
     """
     return {
         "gateway": feature_enabled("FEATURE_GATEWAY", True),
-        "rag": feature_enabled("FEATURE_RAG", True),
+        "rag": feature_enabled("FEATURE_RAG", False),
         "agent": feature_enabled("FEATURE_AGENT", True),
         "mcp": feature_enabled("FEATURE_MCP", True),
         "evaluation": feature_enabled("FEATURE_EVALUATION", False),

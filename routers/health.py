@@ -74,7 +74,7 @@ def health(_admin: User = Depends(require_user_admin)):
         # FEATURE_RAG=false 时连 rag.vectorstore 都不导入，确保未安装
         # chromadb / llama-index 的防护-only 部署也能正常返回健康状态。
         from core.features import feature_enabled
-        if not feature_enabled("FEATURE_RAG", True):
+        if not feature_enabled("FEATURE_RAG", False):
             deps["chromadb"] = "disabled"
         else:
             from rag.vectorstore import CHROMA_PATH

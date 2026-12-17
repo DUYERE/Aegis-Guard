@@ -356,18 +356,6 @@ body.sidebar-collapsed .main { margin-left: 0; }
   white-space: nowrap;
 }
 [data-theme="dark"] .version-chip { border-color: #202938; color: #768196; }
-.topbar-avatar {
-  width: 29px; height: 29px;
-  margin-left: 2px;
-  display: grid; place-items: center;
-  border-radius: 50%;
-  background: #18181b;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: default;
-}
-[data-theme="dark"] .topbar-avatar { background: #f2f4f7; color: #0b1018; }
 
 .content-shell {
   width: 100%;
@@ -1221,3 +1209,105 @@ td,
 .workspace-icon svg { width: 14px; height: 14px; }
 /* 角色徽章：权限语义用紫色，不和"拦截/危险"共用红色 */
 .badge-role { background: var(--violet-bg); color: var(--violet-fg); border-color: var(--violet-line); }
+
+/* ── 资产台账 ───────────────────────────────────────────────── */
+.inventory-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.inventory-group { overflow: hidden; }
+.inventory-items { display: flex; flex-direction: column; }
+.inventory-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 18px;
+  border-top: 1px solid var(--border);
+}
+.inventory-item:first-child { border-top: none; }
+.inventory-item-main { min-width: 0; }
+.inventory-item-main strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inventory-item-main small {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inventory-item-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.inventory-item-time { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.inventory-empty { padding: 18px; color: var(--text-muted); font-size: 12px; text-align: center; }
+
+/* ── Trace 时间线 ───────────────────────────────────────────── */
+.trace-summary {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.trace-timeline { position: relative; padding-left: 18px; }
+.trace-timeline::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--border);
+}
+.trace-event { position: relative; padding: 0 0 16px 12px; }
+.trace-event:last-child { padding-bottom: 0; }
+.trace-event-dot {
+  position: absolute;
+  left: -18px;
+  top: 3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  border: 2px solid var(--bg-card);
+  box-sizing: content-box;
+}
+.trace-event.is-blocked .trace-event-dot { background: var(--danger-fg); }
+.trace-event.is-pending .trace-event-dot { background: var(--warning-fg); }
+.trace-event.is-message .trace-event-dot { background: var(--info-fg); }
+.trace-event-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trace-event-head strong { font-size: 12px; font-weight: 600; }
+.trace-event-time { color: var(--text-muted); font-size: 11px; }
+.trace-event-desc {
+  margin-top: 5px;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 120px;
+  overflow: auto;
+}
+.trace-event-meta { margin-top: 5px; display: flex; gap: 8px; flex-wrap: wrap; color: var(--text-muted); font-size: 11px; }
+.trace-id-inline { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 11px; }
+
+@media (max-width: 1000px) {
+  .inventory-groups { grid-template-columns: 1fr; }
+}

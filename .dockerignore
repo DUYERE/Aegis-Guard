@@ -37,7 +37,6 @@ data/chroma/
 data/api_keys.txt
 data/api_keys.txt.migrated
 data/sandbox/
-data/promptfoo_home/
 data/blocked_sources.json
 data/mcp_server_token.txt
 data/checkpoints.db
@@ -67,10 +66,7 @@ pip.conf
 backend.log
 backend_stripped.log
 *.log
-node_modules/
-.venv-node/
 audit_export_shots/
-promptfoo_ui_shots/
 
 # 智能体工作记忆（本地专属，不进镜像）
 .workbuddy/

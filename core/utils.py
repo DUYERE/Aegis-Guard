@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import HTTPException, Request
 
 from audit.logger import AuditLogger
-from core.instances import get_rate_limiter, get_pipeline
+from core.instances import get_rate_limiter, get_pipeline, get_rules_pipeline
 from core.ws_manager import ws_manager
 from core.config_store import get_setting
 
@@ -148,26 +149,67 @@ def _find_rule_in_files(rule_name: str) -> tuple[str, dict] | None:
     return None
 
 
-def _apply_rule_change_and_reload() -> None:
-    """规则文件变更后，复用热加载逻辑让新规则立即生效。"""
+# 规则/检测器模块统一热加载清单（顺序有意义：先规则模型与仓库，再依赖它们的检测器）。
+# 此前 create/update/delete 与 /rules/reload 各维护一份不一致的清单，
+# 且都只刷新了主 pipeline，网关使用的 rules-only pipeline 一直持有旧 scanner。
+_RULE_RELOAD_MODULES = [
+    "security.rule",
+    "security.rule_repository",
+    "security.detectors.lexicon",
+    "security.detectors.injection",
+    "security.detectors.jailbreak",
+    "security.detectors.prompt_leak",
+    "security.detectors.memory_poisoning",
+    "security.detectors.tool_injection",
+    "security.detectors.adversarial_suffix",
+    "security.detectors.encoding_bypass",
+    "security.detectors.obfuscation",
+    "security.detectors.indirect_injection",
+    "security.quotation",
+]
+
+
+def _reload_security_rules() -> list[str]:
+    """统一热加载安全规则：重载规则/检测器模块并刷新所有 pipeline 的 scanner。
+
+    返回实际重载的模块名列表（便于 /rules/reload 输出诊断信息）。
+    """
     import importlib
     import sys
-    modules_to_reload = [
-        "security.detectors.injection",
-        "security.detectors.jailbreak",
-        "security.detectors.prompt_leak",
-        "security.detectors.memory_poisoning",
-        "security.detectors.tool_injection",
-        "security.detectors.adversarial_suffix",
-        "security.detectors.encoding_bypass",
-        "security.detectors.obfuscation",
-        "security.detectors.lexicon",
-        "security.quotation",
-    ]
-    for mod_name in modules_to_reload:
-        if mod_name in sys.modules:
-            importlib.reload(sys.modules[mod_name])
+
+    log = logging.getLogger("ai-security")
+    reloaded: list[str] = []
+    for mod_name in _RULE_RELOAD_MODULES:
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            continue
+        try:
+            importlib.reload(mod)
+            reloaded.append(mod_name)
+        except Exception as exc:  # noqa: BLE001 - 单个模块失败不阻断其余模块
+            log.warning("Rule reload failed for %s: %s", mod_name, exc)
+
     if "security.prompt_scanner" in sys.modules:
         importlib.reload(sys.modules["security.prompt_scanner"])
-    from security.prompt_scanner import PromptScanner
-    get_pipeline().scanner = PromptScanner()
+        reloaded.append("security.prompt_scanner")
+
+    # 让仍持有旧规则列表的 RuleEngine 重建索引（AC 自动机等）
+    try:
+        from security.rule_engine import bump_rules_version
+        bump_rules_version()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Rule engine version bump failed: %s", exc)
+
+    from security.prompt_scanner import PromptScanner, reset_scanner, set_scanner
+    reset_scanner()
+    new_scanner = PromptScanner()
+    set_scanner(new_scanner)
+    # 主 pipeline 与网关 rules-only pipeline 共享同一个新 scanner
+    get_pipeline().scanner = new_scanner
+    get_rules_pipeline().scanner = new_scanner
+    return reloaded
+
+
+def _apply_rule_change_and_reload() -> None:
+    """规则文件变更后，复用统一热加载逻辑让新规则在 /scan 与网关同时立即生效。"""
+    _reload_security_rules()

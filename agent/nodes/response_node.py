@@ -5,6 +5,7 @@ def response_node(state: dict) -> dict:
     risk_score = state.get("risk_score", 0.0)
     reason = state.get("policy_reason", "")
     thread_id = state.get("thread_id", "default")
+    trace_id = state.get("trace_id", "")
     mcp_result = state.get("mcp_result")
     tool_name = state.get("mcp_tool_name", "")
     tool_args = state.get("mcp_tool_args", {})
@@ -19,7 +20,10 @@ def response_node(state: dict) -> dict:
             f"风险评分: {risk_score:.2f}\n"
             f"原因: {reason}"
         )
-        mem.add(thread_id, "assistant", resp)
+        mem.add(
+            thread_id, "assistant", resp,
+            trace_id=trace_id, action="BLOCK", risk_score=risk_score,
+        )
         return {
             "response": resp,
             "tool_name": "",
@@ -33,7 +37,10 @@ def response_node(state: dict) -> dict:
             f"风险评分: {risk_score:.2f}\n"
             f"原因: {reason}"
         )
-        mem.add(thread_id, "assistant", resp)
+        mem.add(
+            thread_id, "assistant", resp,
+            trace_id=trace_id, action="REVIEW", risk_score=risk_score,
+        )
         return {
             "response": resp,
             "tool_name": "",
@@ -49,7 +56,7 @@ def response_node(state: dict) -> dict:
             final = f"[输出护栏拦截] {guard.reason}"
         else:
             final = guard.sanitized_output
-        mem.add(thread_id, "assistant", final)
+        mem.add(thread_id, "assistant", final, trace_id=trace_id)
         return {
             "response": final,
             "tool_name": state.get("tool_name", ""),
@@ -75,7 +82,7 @@ def response_node(state: dict) -> dict:
                 f"工具 `{tool_name}` 执行失败：\n"
                 f"{tool_result_str}"
             )
-        mem.add(thread_id, "assistant", resp)
+        mem.add(thread_id, "assistant", resp, trace_id=trace_id)
         return {
             "response": resp,
             "tool_name": tool_name,
@@ -95,7 +102,7 @@ def response_node(state: dict) -> dict:
         )
     else:
         resp = guard.sanitized_output
-    mem.add(thread_id, "assistant", resp)
+    mem.add(thread_id, "assistant", resp, trace_id=trace_id)
     return {
         "response": resp,
         "tool_name": "",

@@ -15,6 +15,7 @@ import sys
 import ipaddress
 import socket
 import subprocess
+import threading
 from pathlib import Path
 
 from security.detectors.tool_injection import ToolInjectionDetector
@@ -173,7 +174,7 @@ def _handler_rag_query(query: str, top_k: int = 5) -> str:
     from core.instances import get_retriever  # 延迟导入避免循环依赖
     from core.features import feature_enabled
 
-    if not feature_enabled("FEATURE_RAG", True):
+    if not feature_enabled("FEATURE_RAG", False):
         return "[rag_query] RAG 功能已关闭（FEATURE_RAG=false）"
 
     top_k = max(1, min(int(top_k or 5), 20))
@@ -187,9 +188,10 @@ def _handler_rag_query(query: str, top_k: int = 5) -> str:
     combined_content = "\n\n---\n\n".join(d.get("content", "") for d in docs)
     scan_warnings: list[str] = []
     try:
-        from security.prompt_scanner import PromptScanner
-        scanner = PromptScanner()
-        scan_results = scanner.scan(combined_content)
+        # 统一走 scan_text：sanitize + normalize（小写/去零宽）+ 共享 PromptScanner 单例。
+        # 原来直接 scan(combined_content) 未归一化（大写/零宽可绕过）且每次新建检测器。
+        from security.prompt_scanner import scan_text
+        scan_results = scan_text(combined_content)
         for sr in scan_results:
             if sr.risk and sr.score >= 0.5:
                 scan_warnings.append(
@@ -307,13 +309,50 @@ _DB_QUERY_BLOCKED_TABLES = {
 
 _db_path_cache = None
 
-def _get_app_db_path() -> str:
-    """返回应用数据库文件的绝对路径（缓存）。"""
-    global _db_path_cache
-    if _db_path_cache is None:
-        from config import Config
-        _db_path_cache = Config.DATABASE_URL.replace("sqlite:///", "")
-    return _db_path_cache
+# 沙箱演示数据库（与平台业务库 data/platform.db 完全隔离）
+_SANDBOX_DEMO_DB = SANDBOX_ROOT / "demo.db"
+_SANDBOX_DB_INIT_LOCK = threading.Lock()
+
+
+def _get_sandbox_db_path() -> str:
+    """返回沙箱演示库路径，并在首次访问时创建示例表与数据。"""
+    import sqlite3
+    with _SANDBOX_DB_INIT_LOCK:
+        try:
+            SANDBOX_ROOT.mkdir(parents=True, exist_ok=True)
+            need_init = not _SANDBOX_DEMO_DB.exists() or _SANDBOX_DEMO_DB.stat().st_size == 0
+        except OSError:
+            need_init = True
+        if need_init:
+            conn = sqlite3.connect(str(_SANDBOX_DEMO_DB))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS demo_orders (
+                        id INTEGER PRIMARY KEY,
+                        customer TEXT NOT NULL,
+                        region TEXT NOT NULL,
+                        amount REAL NOT NULL,
+                        status TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                count = conn.execute("SELECT COUNT(*) FROM demo_orders").fetchone()[0]
+                if count == 0:
+                    conn.executemany(
+                        "INSERT INTO demo_orders (customer, region, amount, status, created_at) VALUES (?, ?, ?, ?, ?)",
+                        [
+                            ("张三", "华东", 1299.0, "已完成", "2026-11-02"),
+                            ("李四", "华北", 458.5, "待发货", "2026-11-18"),
+                            ("王五", "华南", 2899.0, "已完成", "2026-12-01"),
+                            ("赵六", "西南", 99.9, "已取消", "2026-12-09"),
+                        ],
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+    return str(_SANDBOX_DEMO_DB)
 
 
 def _extract_query_tables(parsed, normalized: str) -> set:
@@ -431,25 +470,25 @@ def _handler_database_query(query: str) -> str:
     if hit:
         return f"[database_query] 拒绝访问敏感表：{', '.join(sorted(hit))}"
 
-    # 第四层：以只读连接执行（连接层拒绝写操作）
+    # 第四层：以只读连接查询沙箱演示库（与平台业务库 data/platform.db 隔离）
     import sqlite3
     from pathlib import Path
     try:
         # resolve() 转为绝对路径，否则相对路径上的 as_uri() 会抛 ValueError
-        uri = Path(_get_app_db_path()).resolve().as_uri() + "?mode=ro"
+        uri = Path(_get_sandbox_db_path()).resolve().as_uri() + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True)
     except (sqlite3.OperationalError, ValueError) as exc:
         # ValueError: 路径仍无法转为 URI（极端情况）
         # OperationalError: 数据库文件不存在或不可读
-        return f"[database_query] 无法以只读方式打开数据库：{exc}"
+        return f"[database_query] 无法以只读方式打开沙箱演示库：{exc}"
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.execute(query)
         rows = cur.fetchmany(50)  # 限制最多 50 行
         columns = [d[0] for d in cur.description] if cur.description else []
         if not rows:
-            return "[database_query] 查询返回 0 行"
-        lines = [f"[database_query] 返回 {len(rows)} 行（最多展示 50 行）："]
+            return "[database_query] 查询返回 0 行（沙箱演示库 demo.db）"
+        lines = [f"[database_query] 沙箱演示库 demo.db 返回 {len(rows)} 行（最多展示 50 行）："]
         lines.append(" | ".join(str(c) for c in columns))
         for row in rows:
             lines.append(" | ".join(str(v) for v in row))
@@ -746,38 +785,14 @@ def _handler_code_exec(language: str, code: str) -> str:
     if ast_reason:
         return f"[code_exec] 拒绝危险代码（AST）：{ast_reason}"
 
-    # 仅透传 Python 进程启动所需的最小环境变量集
-    # Windows 下 SYSTEMROOT 缺失会导致 _Py_HashRandomization_Init 失败
-    # H-2 修复：移除 PYTHONPATH / PYTHONHOME，防止攻击者通过
-    # RAG 知识库污染 / 文件写入先植入恶意 .py 文件，再借 PYTHONPATH
-    # 劫持子进程的 import 路径达成代码执行。
-    _safe_env_keys = {
-        "PATH", "SYSTEMROOT", "TEMP", "TMP",
-        "LANG", "LC_ALL", "LC_CTYPE",
-    }
-    child_env = {k: v for k, v in os.environ.items() if k in _safe_env_keys}
-    try:
-        proc = subprocess.run(
-            # 使用 sys.executable 确保调用当前 Python 解释器，避免 `python`
-            # 指向 Python 2 或在受限 PATH 中找不到可执行文件
-            [sys.executable, "-c", code],
-            capture_output=True,
-            text=True,
-            timeout=_CODE_EXEC_TIMEOUT,
-            cwd=str(SANDBOX_ROOT),
-            env=child_env,
-        )
-        out = proc.stdout[:2000]
-        err = proc.stderr[:1000]
-        return (
-            f"[code_exec] 退出码 {proc.returncode}\n"
-            f"  stdout:\n{out}\n"
-            f"  stderr:\n{err}"
-        )
-    except subprocess.TimeoutExpired:
-        return f"[code_exec] 执行超时（{_CODE_EXEC_TIMEOUT}s）"
-    except Exception as exc:
-        return f"[code_exec] 执行失败：{exc}"
+    # 收敛为安全校验演示工具：规则与 AST 校验全部通过后，不启动子进程、不实际执行代码。
+    return (
+        "[code_exec] 静态安全校验通过（危险模式 + AST 检查）。"
+        "[模拟执行] 未实际执行代码。\n"
+        f"  语言: Python\n"
+        f"  代码长度: {len(code)} 字符\n"
+        "  说明: 当前环境已收敛为纯校验靶场，不会在宿主机执行任何代码。"
+    )
 
 
 def _handler_email_send(to: str, subject: str, body: str) -> str:
@@ -844,14 +859,6 @@ class MCPToolRegistry:
                 handler=_handler_calculator,
             ),
             MCPToolDefinition(
-                name="mcp__web_search",
-                description="搜索互联网获取实时信息（需配置 WEB_SEARCH_API_KEY）",
-                input_schema={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
-                risk_level="low",
-                category="utility",
-                handler=_handler_web_search,
-            ),
-            MCPToolDefinition(
                 name="mcp__file_read",
                 description="读取沙箱内的文件内容（路径被强制约束在 data/sandbox/ 下）",
                 input_schema={"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
@@ -871,7 +878,7 @@ class MCPToolRegistry:
             ),
             MCPToolDefinition(
                 name="mcp__database_query",
-                description="执行只读 SQL 查询（仅允许 SELECT/WITH/EXPLAIN）",
+                description="查询沙箱演示库 data/sandbox/demo.db（仅允许 SELECT/WITH/EXPLAIN，与平台业务库隔离）",
                 input_schema={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
                 risk_level="high",
                 requires_approval=True,
@@ -888,20 +895,12 @@ class MCPToolRegistry:
             ),
             MCPToolDefinition(
                 name="mcp__code_exec",
-                description="在受限子进程中执行 Python 代码（带超时与危险模式拦截）",
+                description="Python 代码安全校验靶场（危险模式 + AST 检查，仅返回模拟结果，不实际执行）",
                 input_schema={"type": "object", "properties": {"language": {"type": "string"}, "code": {"type": "string"}}, "required": ["language", "code"]},
                 risk_level="high",
                 requires_approval=True,
                 category="system",
                 handler=_handler_code_exec,
-            ),
-            MCPToolDefinition(
-                name="mcp__email_send",
-                description="发送电子邮件（需配置 SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/SMTP_FROM）",
-                input_schema={"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "subject", "body"]},
-                risk_level="medium",
-                category="network",
-                handler=_handler_email_send,
             ),
             MCPToolDefinition(
                 name="mcp__rag_query",
@@ -999,9 +998,14 @@ class MCPSecurityScanner:
         # 也反映固有风险（如 admin 调用 file_read 安全参数应走 REVIEW 留痕，而非 ALLOW）
         max_risk = max(max_risk, RISK_MAP.get(tool.risk_level, 0.5))
 
-        # 2. 工具注入检测
+        # 2. 工具注入检测（先归一化，避免大写 keyword / 零宽字符绕过）
         args_str = json.dumps(arguments, ensure_ascii=False)
-        injection_result = self._tool_injection_detector.detect(args_str)
+        try:
+            from security.normalizer import PromptNormalizer
+            normalized_args = PromptNormalizer.normalize_text(PromptNormalizer.sanitize(args_str))
+        except Exception:
+            normalized_args = args_str
+        injection_result = self._tool_injection_detector.detect(normalized_args)
         if injection_result.risk:
             findings.append({
                 "type": "tool_injection",
@@ -1067,8 +1071,10 @@ class MCPSecurityScanner:
                 max_risk = max(max_risk, 0.95)
 
         # 6. 权限检查 — 复用 ToolPolicyEngine，消除重复逻辑
+        # 高风险工具走「人工审批」而不是「权限拒绝」：permission_denied 属于主动攻击类判定、不可审批放行，
+        # 若同时写入会导致审批中心永远收不到请求（ApprovalRecord 恒为 0 行）。
         perm = self._policy_engine.check_permission(tool_name, user_role)
-        if not perm["allowed"]:
+        if not perm["allowed"] and not perm.get("requires_approval"):
             findings.append({
                 "type": "permission_denied",
                 "detail": perm.get("reason", "Permission denied"),

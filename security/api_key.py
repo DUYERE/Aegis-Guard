@@ -57,6 +57,8 @@ def generate_api_key(
     environment: str = "prod",
     scopes: str = "gateway,scan",
     expires_at: Optional[datetime] = None,
+    rate_limit_per_min: int = 0,
+    monthly_token_quota: int = 0,
 ) -> tuple:
     """生成新的 API Key 并写入数据库。
 
@@ -80,6 +82,11 @@ def generate_api_key(
     environment = (environment or "prod").strip().lower()
     if environment not in {"prod", "test", "dev"}:
         raise ValueError("environment 必须为 prod / test / dev")
+    try:
+        rate_limit_per_min = max(0, int(rate_limit_per_min or 0))
+        monthly_token_quota = max(0, int(monthly_token_quota or 0))
+    except (TypeError, ValueError):
+        raise ValueError("rate_limit_per_min 与 monthly_token_quota 必须为非负整数")
     if expires_at is not None:
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
@@ -109,6 +116,10 @@ def generate_api_key(
         expires_at=expires_at,
         created_at=datetime.now(timezone.utc),
         revoked=0,
+        rate_limit_per_min=rate_limit_per_min,
+        monthly_token_quota=monthly_token_quota,
+        tokens_used=0,
+        tokens_period="",
     ))
     db.commit()
     return raw_key, key_id
@@ -171,6 +182,10 @@ def list_api_keys(db: Session) -> list[dict]:
             "expires_at": _to_timestamp(row.expires_at),
             "created_at": _to_timestamp(row.created_at) or 0,
             "last_used_at": _to_timestamp(row.last_used_at),
+            "rate_limit_per_min": int(row.rate_limit_per_min or 0),
+            "monthly_token_quota": int(row.monthly_token_quota or 0),
+            "tokens_used": int(row.tokens_used or 0),
+            "tokens_period": row.tokens_period or "",
             "key_preview": "ak-••••••••" + row.key_id[:4],
         }
         for row in rows
@@ -199,13 +214,19 @@ def validate_api_key(db: Session, raw_key: str) -> Optional[dict]:
             expires = expires.replace(tzinfo=timezone.utc)
         if expires <= datetime.now(timezone.utc):
             return None
-    # 更新最近使用时间（best-effort，失败不影响验证）
-    try:
-        row.last_used_at = datetime.now(timezone.utc)
-        db.commit()
-    except Exception as e:
-        db.rollback()
-        logger.warning("Failed to update last_used_at for api key %s: %s", row.key_id, e)
+    # 更新最近使用时间：节流为每 60 秒最多写一次，避免每个网关请求都 commit
+    # 竞争 SQLite 写锁（best-effort，失败不影响验证）
+    now = datetime.now(timezone.utc)
+    last_used = row.last_used_at
+    if last_used is not None and last_used.tzinfo is None:
+        last_used = last_used.replace(tzinfo=timezone.utc)
+    if last_used is None or (now - last_used).total_seconds() >= 60:
+        try:
+            row.last_used_at = now
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            logger.warning("Failed to update last_used_at for api key %s: %s", row.key_id, e)
     return {
         "role": row.role,
         "label": row.label,
@@ -213,4 +234,48 @@ def validate_api_key(db: Session, raw_key: str) -> Optional[dict]:
         "environment": row.environment or "prod",
         "scopes": [s for s in (row.scopes or "gateway,scan").split(",") if s],
         "expires_at": _to_timestamp(row.expires_at),
+        "rate_limit_per_min": int(row.rate_limit_per_min or 0),
+        "monthly_token_quota": int(row.monthly_token_quota or 0),
+        "tokens_used": int(row.tokens_used or 0),
+        "tokens_period": row.tokens_period or "",
     }
+
+
+def _current_token_period() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def get_api_key_quota_state(db: Session, key_id: str) -> dict:
+    """读取 API Key 的限流/配额状态（供网关请求前检查）。"""
+    row = db.execute(select(ApiKey).where(ApiKey.key_id == key_id)).scalar_one_or_none()
+    if row is None:
+        return {"exists": False}
+    period = _current_token_period()
+    used = int(row.tokens_used or 0) if (row.tokens_period or "") == period else 0
+    return {
+        "exists": True,
+        "revoked": bool(row.revoked),
+        "rate_limit_per_min": int(row.rate_limit_per_min or 0),
+        "monthly_token_quota": int(row.monthly_token_quota or 0),
+        "tokens_used": used,
+        "tokens_period": period,
+    }
+
+
+def add_api_key_tokens(db: Session, key_id: str, tokens: int) -> None:
+    """累加 API Key 本月 Token 用量（跨月自动重置，失败仅回滚不阻塞响应）。"""
+    if not key_id or not tokens or tokens <= 0:
+        return
+    period = _current_token_period()
+    try:
+        row = db.execute(select(ApiKey).where(ApiKey.key_id == key_id)).scalar_one_or_none()
+        if row is None:
+            return
+        if (row.tokens_period or "") != period:
+            row.tokens_period = period
+            row.tokens_used = 0
+        row.tokens_used = int(row.tokens_used or 0) + int(tokens)
+        db.commit()
+    except Exception as e:  # noqa: BLE001 - 用量统计失败不影响调用方
+        db.rollback()
+        logger.warning("Failed to update token usage for api key %s: %s", key_id, e)

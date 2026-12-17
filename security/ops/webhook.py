@@ -11,6 +11,7 @@ import os
 import socket
 import ssl
 import threading
+import time
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from urllib.error import URLError
@@ -78,6 +79,8 @@ class WebhookNotifier:
 
     def __init__(self):
         self._webhooks: dict[str, str] = {}
+        self._throttle_lock = threading.Lock()
+        self._last_sent: dict[tuple, float] = {}
         self._load()
 
     def _load(self) -> None:
@@ -120,8 +123,31 @@ class WebhookNotifier:
         return list(self._webhooks.keys())
 
     def send(self, event: dict) -> None:
-        """异步发送告警到所有已配置的渠道。"""
-        for channel, url in self._webhooks.items():
+        """异步发送告警到所有已配置的渠道（同类事件按窗口去重）。"""
+        if not self._webhooks:
+            return
+        try:
+            window = int(get_setting("ALERT_THROTTLE_SECONDS", default="60") or 60)
+        except (TypeError, ValueError):
+            window = 60
+        if window > 0:
+            key = (
+                str(event.get("source") or ""),
+                str(event.get("action") or ""),
+                str(event.get("event") or event.get("reason") or "")[:48],
+                str(event.get("dedup_key") or ""),
+            )
+            now = time.monotonic()
+            with self._throttle_lock:
+                last = self._last_sent.get(key, 0.0)
+                if now - last < window:
+                    return
+                self._last_sent[key] = now
+                # 防止长期运行时字典无限增长
+                if len(self._last_sent) > 2000:
+                    cutoff = now - max(window, 300)
+                    self._last_sent = {k: v for k, v in self._last_sent.items() if v >= cutoff}
+        for channel, url in list(self._webhooks.items()):
             threading.Thread(
                 target=self._send_to_channel,
                 args=(channel, url, event),

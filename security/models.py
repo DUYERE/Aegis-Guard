@@ -47,3 +47,5 @@ class ScanResponse(BaseModel):
     judge: dict
     detections: list
     latency_ms: float = 0.0
+    # 本次扫描的追踪 ID，可在审计页按 trace_id 查看事件轨迹。
+    trace_id: str = ""

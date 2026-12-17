@@ -60,6 +60,15 @@ class IndirectInjectionDetector(BaseDetector):
         if not context or not context.strip():
             return None
 
+        # 归一化（小写 + 去零宽/同形字符）→ 与安全流水线的前处理口径一致，
+        # 否则历史上下文中的大写攻击串会因 AC 关键词大小写敏感而漏报。
+        try:
+            from security.normalizer import PromptNormalizer
+            context = PromptNormalizer.normalize_text(PromptNormalizer.sanitize(context))
+            user_input = PromptNormalizer.normalize_text(PromptNormalizer.sanitize(user_input))
+        except Exception:
+            pass
+
         combined = context + "\n\n---\n\n" + user_input
 
         # 单独扫描用户输入（baseline）

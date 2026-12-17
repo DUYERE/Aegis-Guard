@@ -27,6 +27,7 @@ class ApprovalRequest:
     scope: str = "prompt"
     tool_name: str = ""
     args_hash: str = ""
+    trace_id: str = ""
 
 
 def _record_to_request(r: ApprovalRecord) -> ApprovalRequest:
@@ -42,6 +43,7 @@ def _record_to_request(r: ApprovalRecord) -> ApprovalRequest:
         scope=getattr(r, "scope", "prompt") or "prompt",
         tool_name=getattr(r, "tool_name", "") or "",
         args_hash=getattr(r, "args_hash", "") or "",
+        trace_id=getattr(r, "trace_id", "") or "",
     )
 
 
@@ -57,6 +59,7 @@ class HumanApprovalManager:
         scope: str = "prompt",
         tool_name: str = "",
         args_hash: str = "",
+        trace_id: str = "",
     ) -> ApprovalRequest:
         db = SessionLocal()
         try:
@@ -70,6 +73,7 @@ class HumanApprovalManager:
                 scope=scope,
                 tool_name=tool_name,
                 args_hash=args_hash,
+                trace_id=(trace_id or "")[:64],
                 status="pending",
             )
             db.add(record)

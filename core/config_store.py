@@ -2,19 +2,18 @@
 
 背景与动机
 ----------
-此前项目里存在一类"设计缺口"：某些功能（如 MCP 的 `mcp__web_search`、
-`mcp__email_send`、告警 Webhook、RAG 的 Embedding 模型、各类安全阈值与密码
-策略）依赖环境变量才能启用，但前端**没有任何设置入口**——用户只能去改 `.env`
-并重启服务，且改完无从在界面上核对。LLM 配置之所以体验好，正是因为它走了
-独立的 `llm_configs` 表 + `/llm/configs` 接口。
+此前项目里存在一类"设计缺口"：某些功能（如告警 Webhook、RAG / Embedding
+模型、网关流式模式、审计保留与脱敏策略、各类安全阈值与密码策略）依赖环境变量
+才能启用，但前端没有任何设置入口——用户只能去改 `.env` 并重启服务，且改完
+无从在界面上核对。LLM 配置之所以体验好，正是因为它走了独立的 `llm_configs`
+表 + `/llm/configs` 接口。
 
 本模块仿照该模式，提供一个通用的键值配置中心，复用已有的 `system_settings`
 表（key/value），集中治理所有"需要 key / 配置却无 UI"的缺口：
-  - 网页搜索（WEB_SEARCH_API_KEY / ENDPOINT）
-  - 邮件服务（SMTP_*）
   - 告警 Webhook（WEBHOOK_*，持久化到 DB，重启不丢）
-  - RAG / Embedding（EMBEDDING_MODEL / DEVICE）
-  - 速率限制、安全阈值、密码策略、系统（JWT 有效期 / 本地时区）
+  - 网关（流式模式、上游超时、审计 Prompt 脱敏、审计保留天数、告警节流）
+  - RAG / Embedding（EMBEDDING_MODEL / DEVICE，默认轻量 bge-small-zh-v1.5）
+  - 功能开关、速率限制、安全阈值、密码策略、系统（JWT 有效期 / 本地时区）
 （CORS / JWT_SECRET / DATABASE_URL 等纯部署级配置有意排除，仍走 config.py / .env。）
 
 读取优先级：DB(system_settings) → 环境变量(.env) → schema 默认值。
@@ -27,12 +26,32 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from typing import Optional
 
 from database.models import SessionLocal, SystemSetting
 
 
 _logger = logging.getLogger("ai-security")
+
+# ── 进程内配置缓存 ────────────────────────────────────────────
+# get_setting 在每次扫描中会被调用约 10 次（阈值、开关等），此前每次都开
+# Session 查库。这里加 5 秒 TTL 的进程内缓存：写配置时主动失效，其他进程
+# 直接改库最多 5 秒后生效。
+_SETTING_CACHE_TTL = 5.0
+_setting_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
+_setting_cache_lock = threading.RLock()
+
+
+def invalidate_setting_cache(key: Optional[str] = None) -> None:
+    """清空配置缓存；指定 key 时仅清与该 key 相关的条目。"""
+    with _setting_cache_lock:
+        if key is None:
+            _setting_cache.clear()
+            return
+        for cache_key in [k for k in _setting_cache if k[0] == key]:
+            _setting_cache.pop(cache_key, None)
 
 
 # ── 配置项声明 ────────────────────────────────────────────────
@@ -44,24 +63,6 @@ _logger = logging.getLogger("ai-security")
 # default        : 缺省值（DB 与环境变量均无时的兜底）
 # help           : 前端提示文案
 SETTINGS_SCHEMA = [
-    # 网页搜索
-    {"key": "WEB_SEARCH_API_KEY", "label": "搜索 API 密钥", "section": "web_search", "type": "secret",
-     "env_var": "WEB_SEARCH_API_KEY", "default": "", "help": "联网搜索服务（如 SerpAPI / Bing）的 API Key。"},
-    {"key": "WEB_SEARCH_API_ENDPOINT", "label": "搜索 API 地址", "section": "web_search", "type": "string",
-     "env_var": "WEB_SEARCH_API_ENDPOINT", "default": "", "help": "搜索 API 的 endpoint，需支持 ?q=&key= 查询参数。"},
-
-    # 邮件 SMTP
-    {"key": "SMTP_HOST", "label": "SMTP 主机", "section": "smtp", "type": "string",
-     "env_var": "SMTP_HOST", "default": "", "help": "邮件发送服务器地址。"},
-    {"key": "SMTP_PORT", "label": "SMTP 端口", "section": "smtp", "type": "int",
-     "env_var": "SMTP_PORT", "default": "", "help": "通常为 465(SSL) 或 587(STARTTLS)。"},
-    {"key": "SMTP_USER", "label": "SMTP 用户名", "section": "smtp", "type": "string",
-     "env_var": "SMTP_USER", "default": "", "help": "登录账号。"},
-    {"key": "SMTP_PASS", "label": "SMTP 密码 / 授权码", "section": "smtp", "type": "secret",
-     "env_var": "SMTP_PASS", "default": "", "help": "通常为授权码而非登录密码。"},
-    {"key": "SMTP_FROM", "label": "发件人地址", "section": "smtp", "type": "string",
-     "env_var": "SMTP_FROM", "default": "", "help": "From 头显示的邮件地址。"},
-
     # 告警 Webhook（含密钥的 URL，按 secret 脱敏）
     {"key": "WEBHOOK_WECOM", "label": "企业微信 Webhook", "section": "webhook", "type": "secret",
      "env_var": "WEBHOOK_WECOM", "default": "", "help": "企业微信群机器人 URL（含密钥，已脱敏）。"},
@@ -71,11 +72,14 @@ SETTINGS_SCHEMA = [
      "env_var": "WEBHOOK_SLACK", "default": "", "help": "Slack Incoming Webhook URL（含密钥，已脱敏）。"},
     {"key": "WEBHOOK_CUSTOM", "label": "自定义 Webhook", "section": "webhook", "type": "secret",
      "env_var": "WEBHOOK_CUSTOM", "default": "", "help": "自定义 JSON POST 地址（含密钥，已脱敏）。"},
+    {"key": "ALERT_THROTTLE_SECONDS", "label": "告警去重窗口（秒）", "section": "webhook", "type": "int",
+     "env_var": "ALERT_THROTTLE_SECONDS", "default": "60",
+     "help": "同类型、同来源、同操作的安全事件在窗口内只推送一次，避免攻击流量刷屏。"},
 
     # RAG / Embedding
     {"key": "EMBEDDING_MODEL", "label": "Embedding 模型", "section": "embedding", "type": "string",
-     "env_var": "EMBEDDING_MODEL", "default": "BAAI/bge-m3",
-     "help": "中文向量模型，如 BAAI/bge-m3 或 BAAI/bge-small-zh-v1.5（轻量）。"},
+     "env_var": "EMBEDDING_MODEL", "default": "BAAI/bge-small-zh-v1.5",
+     "help": "默认使用轻量模型 BAAI/bge-small-zh-v1.5（约 100MB）；可选 bge-base-zh-v1.5 / bge-m3（约 2.3GB）。"},
     {"key": "EMBEDDING_DEVICE", "label": "Embedding 设备", "section": "embedding", "type": "string",
      "env_var": "EMBEDDING_DEVICE", "default": "cpu", "help": "cpu / cuda / cuda:0。"},
 
@@ -83,9 +87,9 @@ SETTINGS_SCHEMA = [
     {"key": "FEATURE_GATEWAY", "label": "OpenAI 兼容防护网关", "section": "features", "type": "bool",
      "env_var": "FEATURE_GATEWAY", "default": "true",
      "help": "启用 /v1/chat/completions 防护代理。关闭后只保留控制台和 /scan。"},
-    {"key": "FEATURE_RAG", "label": "RAG 知识库", "section": "features", "type": "bool",
-     "env_var": "FEATURE_RAG", "default": "true",
-     "help": "关闭后不注册 /rag/*，也不会导入 Chroma / bge-m3；仅做防护时可关闭。"},
+    {"key": "FEATURE_RAG", "label": "RAG 验证靶场（可选）", "section": "features", "type": "bool",
+     "env_var": "FEATURE_RAG", "default": "false",
+     "help": "默认关闭。仅做防护时无需加载 Chroma / 向量模型；开启后只作为可选的 RAG 投毒/检索验证靶场。"},
     {"key": "FEATURE_RAG_SEED", "label": "启动时自动导入 RAG 种子文档", "section": "features", "type": "bool",
      "env_var": "FEATURE_RAG_SEED", "default": "false",
      "help": "首次启动自动导入 12 篇种子文档会加载 2.3GB 嵌入模型；仅做防护时保持关闭。"},
@@ -95,9 +99,9 @@ SETTINGS_SCHEMA = [
     {"key": "FEATURE_MCP", "label": "MCP 工具接口", "section": "features", "type": "bool",
      "env_var": "FEATURE_MCP", "default": "true",
      "help": "关闭后不注册 /mcp/*；Agent 内部工具执行不受此开关影响。"},
-    {"key": "FEATURE_EVALUATION", "label": "评测 / 红队测试", "section": "features", "type": "bool",
+    {"key": "FEATURE_EVALUATION", "label": "离线基准评测", "section": "features", "type": "bool",
      "env_var": "FEATURE_EVALUATION", "default": "false",
-     "help": "评测依赖 deepeval / promptfoo，启动和运行成本高；防护模式建议关闭。"},
+     "help": "启用内置攻击样本集的离线基准评测（精确率/召回率/F1/P95 延迟）；不依赖 promptfoo 或自动安装 Node。"},
     {"key": "FEATURE_LLM_JUDGE", "label": "启用 LLM Judge", "section": "features", "type": "bool",
      "env_var": "FEATURE_LLM_JUDGE", "default": "true",
      "help": "关闭后 /scan 只跑规则检测，延迟更低；不影响 Agent 的模型调用。"},
@@ -115,9 +119,15 @@ SETTINGS_SCHEMA = [
     {"key": "GATEWAY_REVIEW_ACTION", "label": "REVIEW 处理方式", "section": "gateway", "type": "string",
      "env_var": "GATEWAY_REVIEW_ACTION", "default": "block",
      "help": "block=直接拒绝（推荐，网关无法人工等待）；allow=放行并写响应头/审计。"},
-    {"key": "GATEWAY_BUFFER_STREAM", "label": "缓冲流式输出后扫描", "section": "gateway", "type": "bool",
-     "env_var": "GATEWAY_BUFFER_STREAM", "default": "true",
-     "help": "true=收完整段 SSE 再检查后返回，能拦截输出风险但失去实时性；false=透传，只做输入防护。"},
+    {"key": "GATEWAY_STREAM_MODE", "label": "流式输出防护模式", "section": "gateway", "type": "string",
+     "env_var": "GATEWAY_STREAM_MODE", "default": "fast",
+     "help": "fast=低延迟流式：逐块 PII 脱敏 + 滑动扫描命中即终止流（已发送片段无法撤回）；strict=整段缓冲扫描，可完整拦截但失去实时性；off=仅输入防护，输出透传。"},
+    {"key": "GATEWAY_AUDIT_PROMPT_MASK", "label": "审计 Prompt 脱敏", "section": "gateway", "type": "bool",
+     "env_var": "GATEWAY_AUDIT_PROMPT_MASK", "default": "false",
+     "help": "开启后写入审计前对 Prompt/输出中的手机号、邮箱、身份证、银行卡、内网 IP 做脱敏，降低审计库二次泄漏风险。"},
+    {"key": "AUDIT_RETENTION_DAYS", "label": "审计日志保留天数", "section": "gateway", "type": "int",
+     "env_var": "AUDIT_RETENTION_DAYS", "default": "90",
+     "help": "启动时及后台定期清理超过该天数的审计记录；0 表示不自动清理。"},
     {"key": "GATEWAY_MAX_BODY_KB", "label": "请求体上限（KB）", "section": "gateway", "type": "int",
      "env_var": "GATEWAY_MAX_BODY_KB", "default": "1024", "help": "超过后返回 413。"},
     {"key": "GATEWAY_MAX_STREAM_KB", "label": "流式响应缓冲上限（KB）", "section": "gateway", "type": "int",
@@ -186,10 +196,8 @@ _SCHEMA_BY_KEY = {s["key"]: s for s in SETTINGS_SCHEMA}
 _SECTION_LABELS = {
     "features": "功能开关",
     "gateway": "防护网关",
-    "web_search": "网页搜索",
-    "smtp": "邮件服务（SMTP）",
     "webhook": "告警 Webhook",
-    "embedding": "RAG / Embedding",
+    "embedding": "RAG 靶场 / Embedding",
     "ratelimit": "速率限制",
     "thresholds": "安全阈值",
     "password": "密码策略",
@@ -202,6 +210,7 @@ def get_setting(key: str, default: Optional[str] = None, env_var: Optional[str] 
 
     导入安全：任何 DB 异常（如 init_db 尚未执行）都静默回退到环境变量/默认值，
     绝不抛错。若 explicit default 未传，则使用 schema 中声明的 default。
+    结果按 (key, default, env_var) 做 5 秒进程内缓存，写配置时立即失效。
     """
     schema = _SCHEMA_BY_KEY.get(key)
     if default is None and schema is not None:
@@ -209,22 +218,39 @@ def get_setting(key: str, default: Optional[str] = None, env_var: Optional[str] 
     if env_var is None and schema is not None:
         env_var = schema.get("env_var")
 
+    cache_key = (key, default or "", env_var or "")
+    now = time.monotonic()
+    with _setting_cache_lock:
+        hit = _setting_cache.get(cache_key)
+        if hit is not None and hit[0] > now:
+            return hit[1]
+
+    resolved: Optional[str] = None
+    cacheable = True
+
     # 1) 优先读 DB
     try:
         with SessionLocal() as db:
             row = db.get(SystemSetting, key)
             if row is not None and row.value != "":
-                return row.value
+                resolved = row.value
     except Exception:
-        pass  # 表未就绪等：回退到环境变量/默认值
+        # 表未就绪/临时错误：回退默认值且不写入缓存，避免启动阶段把兜底值缓存 5 秒
+        cacheable = False
 
     # 2) 环境变量回退（.env 中显式设置仍生效，作为 DB 未覆盖时的兜底）
-    if env_var:
+    if resolved is None and env_var:
         env_val = os.getenv(env_var)
         if env_val:
-            return env_val
+            resolved = env_val
 
-    return default or ""
+    if resolved is None:
+        resolved = default or ""
+
+    if cacheable:
+        with _setting_cache_lock:
+            _setting_cache[cache_key] = (time.monotonic() + _SETTING_CACHE_TTL, resolved)
+    return resolved
 
 
 def set_setting(key: str, value: str) -> None:
@@ -237,6 +263,7 @@ def set_setting(key: str, value: str) -> None:
         else:
             row.value = value
         db.commit()
+    invalidate_setting_cache(key)
 
 
 def list_settings() -> dict:
@@ -280,6 +307,8 @@ def update_settings(items: dict) -> list[str]:
             continue
         set_setting(key, norm)
         updated.append(key)
+    if updated:
+        invalidate_setting_cache()
     return updated
 
 

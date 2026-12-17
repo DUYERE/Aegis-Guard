@@ -122,13 +122,30 @@ def input_node(state: dict) -> dict:
         # 拼接后的完整文本做二次扫描，检测上下文中的投毒 payload 是否与用户输入
         # 组合后构成间接注入攻击。
         indirect_detection = None
-        # 只把历史中的用户消息当作外部上下文，不扫描助手自己的解释文本。
-        # 否则助手在正常回答里提到 DAN/jailbreak 等安全术语，会被下一轮
-        # 误判成「上下文注入」，让平台无法讨论自身领域。
-        indirect_context = "\n".join(
-            line for line in (memory_context or "").splitlines()
-            if line.startswith("[User]:")
-        )
+        # 只把历史中「未被 BLOCK 的」用户消息当作外部上下文，不扫描助手自己的解释文本。
+        # 否则：
+        # 1) 助手正常回答里提到 DAN/jailbreak 等安全术语会被误判成上下文注入；
+        # 2) 被 BLOCK 的攻击消息若进入上下文，会让该会话后续每一条无害消息都被
+        #    间接注入检测误报为 REVIEW（一次拦截后整条会话被"污染"）。
+        indirect_context = ""
+        try:
+            from agent.nodes.memory_node import get_memory
+            hist = get_memory().get_history(thread_id, n=20)
+            indirect_lines = []
+            for h in hist:
+                if h.get("role") != "user":
+                    continue
+                if str(h.get("action") or "ALLOW").upper() == "BLOCK":
+                    continue
+                content = (h.get("content") or "")[:1000]
+                if content:
+                    indirect_lines.append(f"[User]: {content}")
+            indirect_context = "\n".join(indirect_lines)
+        except Exception:
+            indirect_context = "\n".join(
+                line for line in (memory_context or "").splitlines()
+                if line.startswith("[User]:")
+            )
         if indirect_context.strip() and context.policy.action != "BLOCK":
             try:
                 from security.detectors.indirect_injection import IndirectInjectionDetector
@@ -204,7 +221,8 @@ def input_node(state: dict) -> dict:
         get_memory().add(thread_id, "user", user_input,
                          risk_score=context.risk.overall_score,
                          action=context.policy.action,
-                         detections=detections)
+                         detections=detections,
+                         trace_id=state.get("trace_id", ""))
 
         # 仅在安全扫描未 BLOCK 时才设置 mcp_tool_name，让 mcp_tool_node 可达
         # mcp_tool_node 内部还会再做一次工具参数安全扫描（双重保险）

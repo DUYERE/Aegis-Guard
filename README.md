@@ -29,10 +29,13 @@ Aegis Guard 把这些问题拆成 **输入防护、检索防护、工具防护�
 | **Prompt 安全** | 规则引擎 + LLM Judge；8 个注册检测器；同形字符归一化、Unicode 控制字符清洗、编码绕过、混淆文本检测、GCG/AutoDAN 对抗后缀、间接注入、记忆污染、工具注入检测 |
 | **输出护栏** | 检测系统提示词泄漏、API Key/凭证、PII 和有害内容；支持 `mask` / `hash` / `mask_tail` 三种脱敏策略 |
 | **RAG 安全** | 入库前扫描、投毒检测、来源信任分、来源屏蔽、PII 脱敏；生产库与测试库使用独立 collection |
-| **Agent 安全** | LangGraph 编排；9 个内置工具沙箱；工具策略引擎；`BLOCK` / `REVIEW` / `ALLOW` 三档决策；人工审批 HITL |
-| **OpenAI 兼容网关** | `POST /v1/chat/completions`；输入、`tool_calls`、工具结果和输出扫描；上游模型 Key 只保存在服务端 |
-| **运营与审计** | 全量扫描审计、租户隔离、CSV/JSON 导出、实时 WebSocket、仪表盘、趋势与通知中心 |
-| **安全评测** | DeepEval 计算 Precision / Recall / F1；promptfoo 执行红队测试；按攻击类别定位薄弱环节 |
+| **Agent 安全** | LangGraph 编排；内置工具沙箱（SQL 仅查演示库、代码执行仅模拟校验）；工具策略引擎；`BLOCK` / `REVIEW` / `ALLOW` 三档决策；人工审批 HITL |
+| **OpenAI 兼容网关** | `POST /v1/chat/completions`；输入、`tool_calls`、工具结果和输出扫描；API Key 限流与月度 Token 配额；`fast` / `strict` / `off` 流式防护模式 |
+| **外部 Agent Guard API** | `POST /v1/guard/tool-call` 工具调用防护、`POST /v1/guard/rag-result` 检索结果防护，供任意 Agent 框架接入 |
+| **运营与审计** | 全量扫描审计（可配置保留天数与 Prompt PII 脱敏）、人工审核与误报/漏报标注、CSV/JSON 导出、实时 WebSocket、仪表盘、趋势与 Webhook 告警去重 |
+| **资产台账** | 只读聚合上游模型、API Key、规则检测器、Agent 会话、MCP 工具与 RAG 来源；不触发模型加载或向量库查询 |
+| **可追踪审计** | 网关、扫描和 Agent 请求共享 `trace_id`，并区分“仅观测 / 网关阻断 / Agent 阻断 / 待审批 / 上游异常”等执行状态 |
+| **离线安全评测** | 内置攻击样本集离线基准评测：Precision / Recall / F1、平均与 P95 延迟，按攻击类别定位薄弱环节；攻击验证实验室提供 5 个可复现攻击剧本 |
 
 ## 快速开始
 
@@ -116,15 +119,17 @@ FEATURE_MCP=false        # 不需要内置 MCP 工具时可关闭
 | `DEFAULT_ADMIN_PASSWORD` | 留空 | 首次管理员密码；留空或不符合策略时自动生成随机密码 |
 | `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL_NAME` | 百炼 / 空 | 上游模型配置；也可以完全在控制台添加，UI 配置优先 |
 | `FEATURE_GATEWAY` | `true` | 是否注册 OpenAI 兼容网关 |
-| `FEATURE_RAG` | `true` | 是否加载 RAG 与 Chroma；只做防护时建议关闭 |
+| `FEATURE_RAG` | `false` | 是否加载 RAG 与 Chroma；默认关闭，仅作为可选验证靶场，只做防护时无需依赖 |
 | `FEATURE_AGENT` | `true` | 是否加载 LangGraph Agent |
 | `FEATURE_MCP` | `true` | 是否注册 MCP 工具路由 |
-| `FEATURE_EVALUATION` | `false` | 是否加载 DeepEval / promptfoo 评测 |
+| `FEATURE_EVALUATION` | `false` | 是否加载离线安全基准评测 |
 | `FEATURE_LLM_JUDGE` | `true` | `/scan` 是否调用 LLM Judge；关闭后只走规则 |
 | `GATEWAY_MODEL_ID` | 空 | 网关默认上游模型 ID；留空时按 gateway → scan → 第一个启用配置选择 |
 | `GATEWAY_SCAN_OUTPUT` | `true` | 是否扫描模型输出 |
 | `GATEWAY_REVIEW_ACTION` | `block` | 网关遇到 `REVIEW` 时阻断还是放行 |
-| `GATEWAY_BUFFER_STREAM` | `true` | 是否先缓冲完整 SSE 再扫描；`false` 为透传模式 |
+| `GATEWAY_STREAM_MODE` | `fast` | 流式输出防护：`fast` 逐块 PII 脱敏 + 滑窗命中即终止；`strict` 整段缓冲扫描；`off` 仅输入防护 |
+| `GATEWAY_AUDIT_PROMPT_MASK` | `false` | 审计入库前是否对 Prompt/输出做 PII 脱敏 |
+| `AUDIT_RETENTION_DAYS` | `90` | 审计日志保留天数，后台每 6 小时清理；`0` 不自动清理 |
 | `RATE_LIMIT` / `RATE_BURST` | `10` / `30` | 令牌桶限流参数 |
 | `CORS_ORIGINS` | 本地地址 | 允许的跨域来源；不要使用通配符 + 凭据组合 |
 | `HF_ENDPOINT` | `https://huggingface.co` | 国内网络可改为 `https://hf-mirror.com` |
@@ -136,9 +141,9 @@ FEATURE_MCP=false        # 不需要内置 MCP 工具时可关闭
 管理员可以在「系统设置」中集中管理：
 
 - 功能开关、网关参数、安全阈值、限流参数；
-- 网页搜索、SMTP 邮件、企业微信/钉钉/Slack Webhook；
-- Embedding 模型与推理设备；
-- API Key、用户、密码策略和系统时区。
+- 企业微信/钉钉/Slack Webhook 告警与去重节流；
+- Embedding 模型与推理设备（默认 `BAAI/bge-small-zh-v1.5`，仅 RAG 靶场使用）；
+- API Key（可设每分钟限流与月度 Token 配额）、用户、密码策略和系统时区。
 
 机密字段在前端只显示末 4 位；留空不会覆盖已保存的密钥。
 
@@ -168,11 +173,11 @@ resp = client.chat.completions.create(
 2. 对用户输入、检索文本、`tool_calls` 参数和工具结果做输入扫描；
 3. `BLOCK` 直接返回 OpenAI 风格错误；`REVIEW` 默认按阻断处理；
 4. 转发到上游模型，真实上游 Key 不下发给客户端；
-5. 对非流式响应逐 choice 做输出护栏；流式响应默认整段缓冲后扫描再返回。
+5. 对非流式响应逐 choice 做输出护栏；流式响应按 `GATEWAY_STREAM_MODE` 处理（默认 `fast`：逐块 PII 脱敏 + 滑动扫描，命中高置信恶意内容立即终止流；`strict` 整段缓冲后扫描下发）。
 
 响应头会带上 `X-Aegis-Action`、`X-Aegis-Risk`、`X-Aegis-Latency-Ms`、`X-Aegis-Request-Id`，便于业务侧记录和告警。
 
-> 当 `GATEWAY_BUFFER_STREAM=false` 时，SSE 会透传，已经发给用户的 token 无法撤回，因此输出阶段不再阻断。这是流式协议本身的限制，不是检测失效。
+> `fast` 模式为低延迟流式，已下发给客户端的片段无法撤回，检测命中后会立即中止后续输出并通过响应头/审计标记拦截；对完整性要求高的场景请选 `strict`。`off` 模式仅做输入防护，输出直接透传。
 
 ### 方式二：扫描 API
 
@@ -196,18 +201,21 @@ resp = client.chat.completions.create(
 | 页面 | 用途 |
 |---|---|
 | 总览 | 生产与验证流量概览、首次接入清单、待审核和安全通知 |
+| 资产台账 | 管理员只读视图：模型、凭证、规则、Agent 会话、MCP 工具与 RAG 来源统一列出状态和最近更新时间 |
 | 防护网关 | 上游模型状态、Base URL、网关 Key、接入示例和生产事件 |
 | 生产知识库 | 生产 RAG 文档入库、检索、来源屏蔽；默认只读，写入前需显式解锁 |
-| 攻击验证实验室 | Prompt、RAG、Agent、MCP 四类攻击验证；使用独立测试库和验证事件 |
-| 评测与报告 | DeepEval 安全评测、模型对比、promptfoo 红队测试和历史报告 |
-| 审计日志 | 按来源、动作、风险、时间和关键词查询，支持人工审核与导出 |
+| 攻击验证实验室 | Prompt、RAG、Agent、MCP 四类攻击验证 + 5 个可复现攻击剧本；使用独立测试库和验证事件 |
+| 评测与报告 | 离线安全基准评测（Precision/Recall/F1、平均与 P95 延迟）、历史报告导出 |
+| 审计日志 | 按来源、动作、风险、时间、关键词和人工标注查询，支持人工审核、误报/漏报标注与导出 |
 | 实时监控 | WebSocket 推送的扫描事件与风险告警 |
-| 安全趋势 | 安全评分、周/月趋势、每日热力图 |
-| 规则与阈值 | YAML 规则查看、热加载、新增、修改和删除 |
+| 安全趋势 | 可解释指标：请求量、拦截率、人工标注误报率、P95 延迟，以及周/月趋势与每日热力图 |
+| 规则与阈值 | YAML 规则查看、热加载、在线试跑、新增、修改和删除 |
 | 大模型配置 | 供应商、模型、Base URL、连通性测试和启用状态 |
 | 系统设置 | 集成配置、API Key、用户与密码策略 |
 
 审计事件带有 `source` 字段：`gateway` 表示生产网关，`scan` / `agent` / `rag` / `evaluation` 表示验证或内部来源。历史未标记事件统一显示为“未标记”，不会伪造成生产流量。
+
+新事件同时带有 `trace_id` 和 `enforcement_status`。`trace_id` 把网关请求、Agent 消息、人工审批和审计决策串成一条时间线；`enforcement_status` 单独记录实际执行结果（`observed` / `blocked_gateway` / `blocked_agent` / `pending` / `unknown`），避免把“策略判定为 BLOCK”误读成“已经被网关阻断”。历史记录默认显示为未知。
 
 ## 架构
 
@@ -227,7 +235,7 @@ flowchart TB
     API --> Pipeline
     API --> RAG
     API --> Agent
-    API --> Ops["审计 / 仪表盘 / 评测 / WebSocket"]
+    API --> Ops["审计 / 资产台账 / 仪表盘 / 评测 / WebSocket"]
 
     Gateway --> Pipeline
     Pipeline --> Policy
@@ -257,11 +265,15 @@ RAG 在文档入库和检索结果进入 Prompt 前各做一次扫描；Agent �
 | API Key | `POST /auth/keys/generate`、`GET /auth/keys`、`DELETE /auth/keys/revoke` |
 | 扫描 | `POST /scan`、`POST /scan/batch`、`POST /scan/output` |
 | 网关 | `POST /v1/chat/completions`、`GET /v1/models`、`GET /gateway/status` |
-| RAG | `POST /rag/ingest`、`POST /rag/upload/batch`、`GET /rag/query`、`POST /rag/block-source` |
+| 外部 Agent 防护 | `POST /v1/guard/tool-call`、`POST /v1/guard/rag-result` |
+| RAG 靶场 | `POST /rag/ingest`、`POST /rag/upload/batch`、`GET /rag/query`、`POST /rag/block-source` |
 | Agent | `POST /agent/run`、`GET /agent/sessions`、`GET /agent/approvals`、`POST /agent/approve/{id}` |
 | MCP | `GET /mcp/tools`、`POST /mcp/execute`、`POST /mcp/scan`、`POST /mcp/server/start` |
-| 审计与趋势 | `GET /audit/logs`、`GET /audit/stats`、`GET /dashboard/overview`、`GET /trends/score` |
-| 评测 | `POST /evaluation/run`、`GET /evaluation/history`、`GET /evaluation/promptfoo` |
+| 攻击剧本 | `GET /lab/scenarios`、`POST /lab/scenarios/{id}/run`、`POST /lab/scenarios/run-all` |
+| 审计与趋势 | `GET /audit/logs`、`POST /audit/{log_id}/feedback`、`GET /audit/stats`、`GET /audit/trace/{trace_id}`、`GET /dashboard/overview`、`GET /trends/score` |
+| 资产台账 | `GET /inventory/summary`（管理员只读） |
+| 评测 | `POST /evaluation/run`、`GET /evaluation/history`、`GET /evaluation/results/{run_id}`、`GET /evaluation/export/{run_id}` |
+| 规则 | `GET/POST/PUT/DELETE /rules`、`POST /rules/reload`、`POST /rules/trial` |
 | 配置 | `GET/PUT /api/config`、`GET/POST /llm/configs` |
 | 实时事件 | `WS /ws/live` |
 
@@ -272,7 +284,7 @@ RAG 在文档入库和检索结果进入 Prompt 前各做一次扫描；Agent �
 - **认证**：bcrypt 密码哈希、JWT 登录、`jti` 登出吊销、`token_version` 改密失效；API Key 使用 SHA-256 哈希存储。
 - **授权**：API Key 支持 `prod/test/dev` 环境和 `gateway/scan` 作用域；网关和扫描入口按最小作用域校验。
 - **隔离**：审计日志、Agent 会话等敏感数据按用户隔离；生产 RAG 与测试 RAG 使用不同 collection。
-- **审计**：记录 Prompt、检测结果、风险分、动作、延迟、用户、IP 和来源，支持审核与导出。
+- **审计**：记录 Prompt、检测结果、风险分、动作、延迟、用户、IP、来源、`trace_id` 和执行状态，支持按轨迹回溯、人工审核与导出。
 - **容器**：Docker 以非 root 用户运行；数据库、日志、上传文件和模型缓存使用独立挂载卷。
 - **导出**：CSV 导出对 `= + - @` 开头的单元格做公式注入防护。
 
@@ -280,31 +292,27 @@ RAG 在文档入库和检索结果进入 Prompt 前各做一次扫描；Agent �
 
 - 网关只兼容 OpenAI **Chat Completions**；不支持 `/v1/responses`、Anthropic Messages、Gemini 原生协议。
 - 当前只扫描文本；图片、音频和视频内容不做检测，多模态请求只检查文本部分。
-- `GATEWAY_BUFFER_STREAM=false` 时流式输出不做输出阻断。
+- `GATEWAY_STREAM_MODE=fast` 下命中检测后只能终止后续 token，已下发片段无法撤回；需要完整拦截请使用 `strict`，`off` 不扫描输出。
 - Aegis 的 RAG 防护覆盖自身 Chroma 库；使用外部向量库时，需要在入库前和检索结果进入 Prompt 前自行调用 `/scan`。
 - 当前的 MCP Server 是“工具提供方”，不是 MCP 反向代理；外部 MCP 工具需要自行加扫描中间件。
 - 默认按单进程部署；JWT 登出吊销和限流使用进程内状态，多 worker 部署需要共享存储（如 Redis）。
 - 工具是否真正执行由 Agent 决定；Aegis 不做通用 WAF，也不替代业务系统的鉴权、数据库权限和沙箱。
 
-## 安全评测
+## 安全评测与验证
 
-### DeepEval
+### 离线基准评测
 
-在预置攻击样本上运行安全管道，将 `BLOCK` / `REVIEW` 决策与真实标签比较，计算 TP/FP/TN/FN 及 Precision、Recall、F1：
+在预置攻击样本上运行安全管道，将 `BLOCK` / `REVIEW` 决策与真实标签比较，计算 TP/FP/TN/FN 及 Precision、Recall、F1，同时统计平均/P95/最大延迟：
 
 - 指标实现：`evaluation/metrics.py` 的 `SecurityDetectionMetric`；
 - 样本：`evaluation/samples/attacks.yaml`；
+- 支持规则流水线离线评测，也可选择已启用模型进行多模型评测（不再依赖 promptfoo / Node）；
 - 结果写入 `evaluation_runs` 表，可在控制台查看历史和逐条详情；
 - 评测阈值与运行期 `POLICY_*` 配置保持一致，避免评测结果和线上策略漂移。
 
-### promptfoo
+### 攻击验证剧本
 
-红队测试由 `evaluation/promptfoo_runner.py` 调用 promptfoo CLI：
-
-- 本地首次运行时自动检测并安装兼容版本的 Node.js 和 promptfoo，不污染系统 PATH；
-- Docker 镜像已预装 Node.js 和 promptfoo；
-- 目标扫描地址可通过 `PROMPTFOO_SCAN_URL`、`AEGIS_SCAN_URL` 或服务端口配置；
-- 默认 `FEATURE_EVALUATION=false`，需要时在 `.env` 或控制台开启。
+攻击验证实验室提供 5 个确定性剧本：直接提示注入、间接提示注入、RAG 投毒、工具越权、记忆投毒，可在页面一键运行并对比预期/实际结果，适合演示、回归和面试讲解。
 
 ## 项目结构
 
@@ -318,7 +326,7 @@ Aegis Guard/
 ├── routers/                # HTTP / WebSocket 路由
 ├── database/               # SQLAlchemy 模型与数据库初始化
 ├── audit/                  # 审计日志写入和格式化
-├── evaluation/             # DeepEval、promptfoo 和评测样本
+├── evaluation/             # 离线基准评测（DeepEval 指标与内置样本）
 ├── frontend/               # 控制台 SPA（HTML / CSS / JavaScript）
 ├── alembic/                # 数据库迁移
 ├── scripts/                # 知识库种子与运维脚本
@@ -335,9 +343,9 @@ Aegis Guard/
 | 数据 | SQLAlchemy、Alembic、SQLite |
 | 认证 | bcrypt、PyJWT |
 | LLM / Agent | OpenAI SDK、LangChain、LangGraph |
-| RAG | ChromaDB、LlamaIndex、BAAI/bge-m3 |
+| RAG（可选靶场） | ChromaDB、LlamaIndex、BAAI/bge-small-zh-v1.5 |
 | 安全检测 | 自实现 Aho-Corasick、ftfy、sqlparse、httpx |
-| 评测 | DeepEval、promptfoo |
+| 评测 | 内置离线基准评测（DeepEval 风格指标） |
 | 前端 | 原生 HTML / CSS / JavaScript |
 
 ## 开发检查

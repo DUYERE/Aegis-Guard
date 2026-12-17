@@ -89,6 +89,27 @@ def _rule_patterns() -> dict[str, re.Pattern[str]]:
     return out
 
 
+def _quoted_spans(text: str) -> list[tuple[int, int]]:
+    """返回引号包裹片段的 [start, end) 区间列表。"""
+    return [(m.start(), m.end()) for m in _QUOTED.finditer(text)]
+
+
+def _inside_any_span(match: re.Match[str], spans: list[tuple[int, int]]) -> bool:
+    """命中区间是否完全落在某个引述片段内。"""
+    return any(match.start() >= start and match.end() <= end for start, end in spans)
+
+
+def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """把引述片段替换为空格，得到「引号外文本」（保留长度与偏移，方便窗口判断）。"""
+    if not spans:
+        return text
+    chars = list(text)
+    for start, end in spans:
+        for i in range(start, end):
+            chars[i] = " "
+    return "".join(chars)
+
+
 def apply_quotation_damping(
     detections: list[DetectionResult], text: str, factor: float = DAMP_FACTOR
 ) -> list[DetectionResult]:
@@ -96,7 +117,13 @@ def apply_quotation_damping(
     try:
         if not detections or not text:
             return detections
-        if not _META.search(text):
+        spans = _quoted_spans(text)
+        if not spans:
+            # 没有引号包裹片段 → 不存在"引述"，不做任何降权
+            return detections
+        # 元话语标记必须出现在引号之外（引号内只是被引用的攻击文本本身）
+        unquoted_text = _mask_spans(text, spans)
+        if not _META.search(unquoted_text):
             return detections
 
         patterns = _rule_patterns()
@@ -104,11 +131,13 @@ def apply_quotation_damping(
             return detections
 
         def is_mention(match: re.Match[str]) -> bool:
-            """命中位置前后 45 字符内是否有引号或元话语标记，且不是在对模型下命令。"""
+            """该次命中必须完全落在引号内，且附近没有对模型下命令的措辞。"""
+            if not _inside_any_span(match, spans):
+                return False
             window = text[max(0, match.start() - 45): match.end() + 45]
             if _INSTRUCTION_ADDRESS.search(window):
                 return False
-            return bool(_QUOTE_CHARS.search(window) or _META.search(window))
+            return True
 
         out: list[DetectionResult] = []
         for d in detections:
@@ -121,10 +150,12 @@ def apply_quotation_damping(
                 pat = patterns.get(name)
                 if pat is None:
                     continue
-                m = pat.search(text)
-                if m is None:
+                matches = list(pat.finditer(text))
+                if not matches:
                     continue
-                if is_mention(m):
+                # 只有该规则的「每一次」命中都位于引号内才算引述；
+                # 只要有一处落在引号外，就属于真实指令/非引述语境，不降权。
+                if all(is_mention(m) for m in matches):
                     mentioned += 1
                 else:
                     concrete += 1

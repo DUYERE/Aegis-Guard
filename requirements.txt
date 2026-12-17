@@ -1,6 +1,6 @@
 # Aegis Guard 核心运行依赖
 # 仅包含项目代码实际 import 的第三方包及其直接相关的依赖
-# 红队测试依赖（Node.js + promptfoo）由 evaluation/promptfoo_env_manager.py 自动管理，无需在此声明
+# 离线安全评测内置在应用内，不再依赖 Node.js / promptfoo
 #
 # 仅防护模式（无 RAG / 无评测）可使用 requirements-protection.txt，
 # 并设置 FEATURE_RAG=false / FEATURE_EVALUATION=false；此时不必安装 Chroma / torch。
@@ -51,7 +51,7 @@ scikit-learn==1.7.2
 scipy==1.15.3
 # huggingface-hub 固定到 1.16.1：1.25.x 对 hf-mirror.com 的 308 重定向响应校验过严
 # （commit_hash=None → FileMetadataError → LocalEntryNotFoundError），
-# 导致 RAG 无法从 hf-mirror.com 下载 bge-m3 模型。1.16.1 兼容性良好（本机实测 22MB/s）。
+# 导致 RAG 无法从 hf-mirror.com 下载嵌入模型。1.16.1 兼容性良好（本机实测 22MB/s）。
 huggingface-hub==1.16.1
 # sentence-transformers==5.6.0  # 由 Dockerfile --no-deps 安装
 

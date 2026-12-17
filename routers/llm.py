@@ -196,7 +196,7 @@ def get_active_model(context: str = "scan", _user: User = Depends(require_login)
 
 
 @router.post("/active-model")
-def set_active_model(req: ActiveModelRequest, _user: User = Depends(require_login), db=Depends(get_db)):
+def set_active_model(req: ActiveModelRequest, _user: User = Depends(require_user_admin), db=Depends(get_db)):
     """设置指定上下文的当前选中模型。"""
     from core.llm_provider import set_active_model_for_context
 

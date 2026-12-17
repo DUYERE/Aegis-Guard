@@ -43,7 +43,7 @@ from security.user_auth import (
     require_login,
     require_user_admin,
     revoke_token,
-    JWT_TTL_HOURS,
+    get_jwt_ttl_hours,
 )
 
 router = APIRouter(tags=["auth"])
@@ -136,7 +136,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     return {
         "token": token,
         "token_type": "Bearer",
-        "expires_in_hours": JWT_TTL_HOURS,
+        "expires_in_hours": get_jwt_ttl_hours(),
         "user": _user_to_dict(user),
     }
 
@@ -201,7 +201,7 @@ def change_password(
         "status": "ok",
         "message": "密码已更新",
         "token": new_token,
-        "expires_in_hours": JWT_TTL_HOURS,
+        "expires_in_hours": get_jwt_ttl_hours(),
         "user": _user_to_dict(user),
     }
 
@@ -321,6 +321,8 @@ def auth_generate_key(
     environment: str = Query("prod", description="prod / test / dev"),
     scopes: str = Query("gateway,scan", description="逗号分隔：gateway,scan"),
     expires_days: Optional[int] = Query(None, ge=1, le=3650, description="有效天数，留空永不过期"),
+    rate_limit_per_min: int = Query(0, ge=0, le=100000, description="每分钟请求上限，0=不单独限制"),
+    monthly_token_quota: int = Query(0, ge=0, description="每月 Token 配额，0=不限制"),
     _user=Depends(require_user_admin),
     db: Session = Depends(get_db),
 ):
@@ -338,6 +340,8 @@ def auth_generate_key(
             environment=environment,
             scopes=scopes,
             expires_at=expires_at,
+            rate_limit_per_min=rate_limit_per_min,
+            monthly_token_quota=monthly_token_quota,
         )
     except ValueError as exc:
         # label 重复或参数非法时返回 400，前端 apiFetch 会自动 toast 错误信息
@@ -350,6 +354,8 @@ def auth_generate_key(
         "environment": environment,
         "scopes": scopes,
         "expires_at": int(expires_at.timestamp()) if expires_at else None,
+        "rate_limit_per_min": rate_limit_per_min,
+        "monthly_token_quota": monthly_token_quota,
         "warning": "请立即复制保存，关闭后明文将不再显示。",
     }
 

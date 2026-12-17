@@ -1,5 +1,7 @@
 import os
 import logging
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Sequence
 
@@ -23,9 +25,8 @@ from core.config_store import get_setting
 CHROMA_PATH = Path(__file__).parent.parent / "data" / "chroma"
 
 # 中文 Embedding 模型配置（可通过配置中心 / 环境变量覆盖；UI 修改后重启生效）
-# 注意：bge-m3 首次加载需联网下载 ~2.3GB 模型权重；如需轻量部署，
-# 可在「系统集成配置 → RAG / Embedding」中设置 EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5（~100MB，512 维）
-EMBEDDING_MODEL = get_setting("EMBEDDING_MODEL", env_var="EMBEDDING_MODEL") or "BAAI/bge-m3"
+# 默认 bge-small-zh-v1.5（~100MB，512 维）；需要更高精度可改为 bge-base-zh-v1.5 / bge-m3。
+EMBEDDING_MODEL = get_setting("EMBEDDING_MODEL", env_var="EMBEDDING_MODEL") or "BAAI/bge-small-zh-v1.5"
 EMBEDDING_DEVICE = get_setting("EMBEDDING_DEVICE", env_var="EMBEDDING_DEVICE") or "cpu"
 
 
@@ -33,26 +34,84 @@ EMBEDDING_DEVICE = get_setting("EMBEDDING_DEVICE", env_var="EMBEDDING_DEVICE") o
 # 此前同时存在 SentenceTransformerEmbeddingFunction 和 _BgeM3Embedding 两个实例，
 # 各自独立加载 bge-m3，导致内存占用翻倍（~4.6GB），现已合并为单例
 _BGE_M3_MODEL = None
+_BGE_M3_LOAD_LOCK = threading.Lock()
+
+# Embedding 模型白名单：EMBEDDING_MODEL 可由管理员在配置中心修改，
+# 若允许任意 HF 仓库名，配合 torch.load / trust_remote_code 会引入任意代码执行风险。
+# 仅允许以下受信任的中文向量模型，其余值回退默认模型。
+_ALLOWED_EMBEDDING_MODELS = {
+    "BAAI/bge-m3",
+    "BAAI/bge-small-zh-v1.5",
+    "BAAI/bge-base-zh-v1.5",
+}
+
+
+def _resolve_embedding_model_name() -> str:
+    name = (EMBEDDING_MODEL or "BAAI/bge-small-zh-v1.5").strip()
+    if name not in _ALLOWED_EMBEDDING_MODELS:
+        logger.warning(
+            "EMBEDDING_MODEL=%r 不在受信任模型白名单中，已回退为 BAAI/bge-small-zh-v1.5", name
+        )
+        return "BAAI/bge-small-zh-v1.5"
+    return name
+
+
+@contextmanager
+def _temporary_torch_load_bypass():
+    """仅在加载受信任白名单模型期间临时绕过 transformers 的 torch.load 安全检查，
+    加载结束立即恢复原函数，不再全局永久关闭该安全检查。"""
+    import transformers.utils.import_utils as _tf_utils
+    import transformers.modeling_utils as _tf_model
+    orig_utils = getattr(_tf_utils, "check_torch_load_is_safe", None)
+    orig_model = getattr(_tf_model, "check_torch_load_is_safe", None)
+    _tf_utils.check_torch_load_is_safe = lambda: None
+    _tf_model.check_torch_load_is_safe = lambda: None
+    try:
+        yield
+    finally:
+        if orig_utils is not None:
+            _tf_utils.check_torch_load_is_safe = orig_utils
+        if orig_model is not None:
+            _tf_model.check_torch_load_is_safe = orig_model
 
 
 def _get_bge_m3_model():
-    """延迟加载并全局共享 bge-m3 模型实例（~2.3GB 内存）。"""
+    """延迟加载并全局共享 Embedding 模型实例（兼容旧函数名）。"""
     global _BGE_M3_MODEL
-    if _BGE_M3_MODEL is None:
+    if _BGE_M3_MODEL is not None:
+        return _BGE_M3_MODEL
+    with _BGE_M3_LOAD_LOCK:
+        if _BGE_M3_MODEL is not None:
+            return _BGE_M3_MODEL
         # HF_HUB_OFFLINE 已在 config.py 启动阶段根据本地缓存状态设置，此处无需重复。
         # bge-m3 仅有 pytorch_model.bin（无 safetensors 格式），transformers 5.x
-        # 因 CVE-2025-32434 要求 torch>=2.6 才能 torch.load。此处绕过该检查：
-        # 模型来自可信的 BAAI 官方仓库，且本系统为本地部署不直接暴露公网。
-        import transformers.utils.import_utils as _tf_utils
-        _tf_utils.check_torch_load_is_safe = lambda: None
-        import transformers.modeling_utils as _tf_model
-        _tf_model.check_torch_load_is_safe = lambda: None
+        # 因 CVE-2025-32434 要求 torch>=2.6 才能 torch.load。仅在受信任白名单模型
+        # 且确实触发该检查时才临时绕过，并关闭 trust_remote_code（bge-m3 为标准架构）。
         from sentence_transformers import SentenceTransformer
-        _BGE_M3_MODEL = SentenceTransformer(
-            EMBEDDING_MODEL,
-            device=EMBEDDING_DEVICE,
-            trust_remote_code=True,
-        )
+        model_name = _resolve_embedding_model_name()
+        try:
+            _BGE_M3_MODEL = SentenceTransformer(
+                model_name,
+                device=EMBEDDING_DEVICE,
+                trust_remote_code=False,
+            )
+        except Exception as exc:
+            msg = str(exc)
+            needs_bypass = any(k in msg for k in (
+                "CVE-2025-32434", "torch>=2.6", "check_torch_load_is_safe", "torch.load",
+            ))
+            if not needs_bypass or model_name not in _ALLOWED_EMBEDDING_MODELS:
+                raise
+            logger.warning(
+                "加载受信任模型 %s 时触发 transformers torch.load 版本检查，临时绕过后重试: %s",
+                model_name, exc,
+            )
+            with _temporary_torch_load_bypass():
+                _BGE_M3_MODEL = SentenceTransformer(
+                    model_name,
+                    device=EMBEDDING_DEVICE,
+                    trust_remote_code=False,
+                )
     return _BGE_M3_MODEL
 
 

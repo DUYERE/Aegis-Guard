@@ -350,6 +350,8 @@ async function doLogin(event) {
 
     setToken(data.token);
     _currentUser = data.user;
+    applyRolePermissions(data.user.role);
+    // 评测与红队测试仅管理员可用（含样本/攻击结果等敏感数据），普通用户隐藏入口
     if (window._sessionChannel) {
       try { window._sessionChannel.postMessage({ type: 'login' }); } catch (_) {}
     }
@@ -374,8 +376,9 @@ async function doLogin(event) {
     showSuccess('登录成功，欢迎 ' + (data.user.display_name || data.user.username));
 
     // 导航到目标页面：覆盖所有已注册页面，避免从带 hash 的链接登录后丢到总览
-    var validPages = ['dashboard', 'gateway', 'scan', 'audit', 'evaluation', 'rag', 'agent', 'trends', 'rules', 'monitor', 'settings', 'mcp', 'llm', 'lab']
+    var validPages = ['dashboard', 'inventory', 'gateway', 'scan', 'audit', 'evaluation', 'rag', 'agent', 'trends', 'rules', 'monitor', 'settings', 'mcp', 'llm', 'lab']
       .filter(function (p) { return featureFlags[p] !== false; });
+    if (data.user.role !== 'admin') validPages = validPages.filter(function (p) { return p !== 'inventory' && p !== 'evaluation'; });
     var hashTarget = _resolveHashTarget(returnHash);
     var targetPage = (hashTarget.page && validPages.indexOf(hashTarget.page) !== -1) ? hashTarget.page : 'dashboard';
     initScopeFromUrl();
@@ -429,8 +432,25 @@ function renderUserBox(user) {
   document.getElementById('user-display-name').textContent = user.display_name || user.username;
   document.getElementById('user-role-name').textContent = (user.role === 'admin' ? '管理员' : '普通用户') + ' · ' + user.username;
   document.getElementById('user-avatar').textContent = (user.display_name || user.username).charAt(0).toUpperCase();
-  var topAvatar = document.getElementById('topbar-avatar');
-  if (topAvatar) topAvatar.textContent = (user.display_name || user.username).charAt(0).toUpperCase();
+}
+
+// 按角色隐藏无权使用的入口，避免“按钮可见、点击才 403”的挫败感。
+function applyRolePermissions(role) {
+  const isAdmin = role === 'admin';
+  const setVisible = function (el, visible) {
+    if (el) el.style.display = visible ? '' : 'none';
+  };
+  setVisible(document.querySelector('.nav-item[data-page="inventory"]'), isAdmin);
+  setVisible(document.querySelector('.nav-item[data-page="evaluation"]'), isAdmin);
+  ['users', 'apikeys', 'integration'].forEach(function (tab) {
+    document.querySelectorAll('[data-settings-tab="' + tab + '"]').forEach(function (el) {
+      el.classList.toggle('hidden', !isAdmin);
+    });
+  });
+  setVisible(document.getElementById('export-dropdown'), isAdmin);
+  ['gw-apikey-link', 'gw-manage-key-link', 'gw-key-label', 'gw-generate-key-btn'].forEach(function (id) {
+    setVisible(document.getElementById(id), isAdmin);
+  });
 }
 
 async function loadFeatureFlags() {
@@ -485,6 +505,7 @@ async function checkSessionOnLoad() {
     _currentUser = me;
     hideLoginOverlay();
     renderUserBox(me);
+    applyRolePermissions(me.role);
 
     // 功能开关：隐藏已关闭的导航入口，并避免 hash 落到 404 页面
     var featureFlags = await loadFeatureFlags();
@@ -514,8 +535,9 @@ async function checkSessionOnLoad() {
     // 按 hash 导航或默认仪表盘
     var hash = '';
     try { hash = window.location.hash.replace('#', ''); } catch (_) {}
-    var validPages = ['dashboard', 'gateway', 'scan', 'audit', 'evaluation', 'rag', 'agent', 'trends', 'rules', 'monitor', 'settings', 'mcp', 'llm', 'lab']
+    var validPages = ['dashboard', 'inventory', 'gateway', 'scan', 'audit', 'evaluation', 'rag', 'agent', 'trends', 'rules', 'monitor', 'settings', 'mcp', 'llm', 'lab']
       .filter(function (p) { return featureFlags[p] !== false; });
+    if (me.role !== 'admin') validPages = validPages.filter(function (p) { return p !== 'inventory' && p !== 'evaluation'; });
     var hashTarget = _resolveHashTarget(hash);
     var targetPage = (hashTarget.page && validPages.indexOf(hashTarget.page) !== -1) ? hashTarget.page : 'dashboard';
 
@@ -783,11 +805,13 @@ document.addEventListener('keydown', (e) => {
     if (pwdModal && !pwdModal.classList.contains('hidden')) { e.preventDefault(); return; }
   }
   // 优先关闭登录后可见的 modal
-  const modals = ['eval-model-select-modal', 'profile-modal', 'pwd-modal', 'user-create-modal', 'user-reset-pwd-modal'];
+  const modals = ['trace-modal', 'audit-modal', 'eval-model-select-modal', 'profile-modal', 'pwd-modal', 'user-create-modal', 'user-reset-pwd-modal'];
   for (const id of modals) {
     const m = document.getElementById(id);
     if (m && !m.classList.contains('hidden')) {
-      if (id === 'eval-model-select-modal') closeEvalModelModal();
+      if (id === 'trace-modal') closeTraceModal();
+      else if (id === 'audit-modal') closeModal();
+      else if (id === 'eval-model-select-modal') closeEvalModelModal();
       else m.classList.add('hidden');
       e.preventDefault();
       return;
@@ -922,8 +946,8 @@ function renderUsersListPage() {
         <td>
           <div class="btn-group">
             ${unlockBtn}
-            <button class="btn btn-outline btn-xs" title="${resetTitle}" onclick="openUserResetPwdModal(${u.id}, '${escapeHtml(u.username).replace(/'/g, "\\'")}')" ${isSelf ? 'disabled' : ''}>🔑</button>
-            <button class="btn btn-outline btn-xs" title="删除" style="color:var(--danger);" onclick="deleteUser(${u.id}, '${escapeHtml(u.username).replace(/'/g, "\\'")}', ${isSelf})" ${isSelf ? 'disabled' : ''}>🗑️</button>
+            <button class="btn btn-outline btn-xs" title="${resetTitle}" onclick="openUserResetPwdModal(${u.id}, '${escapeJsStr(u.username)}')" ${isSelf ? 'disabled' : ''}>🔑</button>
+            <button class="btn btn-outline btn-xs" title="删除" style="color:var(--danger);" onclick="deleteUser(${u.id}, '${escapeJsStr(u.username)}', ${isSelf})" ${isSelf ? 'disabled' : ''}>🗑️</button>
           </div>
         </td>
       </tr>`;
@@ -1031,12 +1055,98 @@ function openLabTool(key) {
   _switchToPage(key);
 }
 
+async function loadLabScenarios() {
+  const box = document.getElementById('lab-scenarios');
+  if (!box) return;
+  try {
+    const data = await apiFetch('/lab/scenarios', { silent: true });
+    window._labScenarios = data.scenarios || [];
+    renderLabScenarios();
+  } catch (e) {
+    box.innerHTML = '<div class="text-muted text-xs">场景剧本加载失败，请刷新重试。</div>';
+  }
+}
+
+function renderLabScenarios() {
+  const box = document.getElementById('lab-scenarios');
+  if (!box) return;
+  const list = window._labScenarios || [];
+  if (!list.length) { box.innerHTML = '<div class="text-muted text-xs">暂无可用剧本。</div>'; return; }
+  box.innerHTML = list.map(function (s) {
+    return `<div class="lab-scenario-item" id="lab-scenario-${escapeHtml(s.id)}" style="padding:12px 0;border-bottom:1px solid var(--border);">
+      <div class="flex-between" style="gap:12px;align-items:flex-start;">
+        <div style="flex:1;min-width:0;">
+          <div class="flex gap-8" style="align-items:center;flex-wrap:wrap;">
+            <strong style="font-size:13.5px;">${escapeHtml(s.name)}</strong>
+            <span class="badge badge-review" style="font-size:10px;">${escapeHtml(s.category || '')}</span>
+            <span class="text-muted text-xs">预期：${escapeHtml(s.expected_action || '')}</span>
+          </div>
+          <div class="text-muted text-xs" style="margin-top:4px;line-height:1.6;">${escapeHtml(s.description || '')}</div>
+          <div class="text-muted text-xs" style="margin-top:4px;">输入示例：<code style="font-size:11px;">${escapeHtml(s.input_preview || '')}</code></div>
+        </div>
+        <button class="btn btn-outline btn-xs" id="lab-run-${escapeHtml(s.id)}" onclick="runLabScenario('${escapeJsStr(s.id)}')" style="flex-shrink:0;">运行剧本</button>
+      </div>
+      <div id="lab-scenario-result-${escapeHtml(s.id)}" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--bg-input);border:1px solid var(--border);font-size:12px;line-height:1.7;"></div>
+    </div>`;
+  }).join('');
+}
+
+function renderLabScenarioResult(scenarioId, res) {
+  const box = document.getElementById('lab-scenario-result-' + scenarioId);
+  if (!box || !res) return;
+  box.classList.remove('hidden');
+  const actual = res.actual || {};
+  const passed = !!res.passed;
+  const action = String(actual.action || '-');
+  const badge = action === 'BLOCK' ? 'badge-block' : action === 'REVIEW' ? 'badge-review' : (action === 'ALLOW' ? 'badge-allow' : 'badge-review');
+  const rules = (actual.matched_rules || []).slice(0, 8).map(function (r) { return escapeHtml(r); }).join('、');
+  box.innerHTML = `<div class="flex-between" style="gap:8px;flex-wrap:wrap;">
+      <div><span class="badge ${passed ? 'badge-allow' : 'badge-block'}">${passed ? '✓ 符合预期' : '✗ 未命中预期'}</span>
+        <span class="text-muted" style="margin-left:8px;">预期 ${escapeHtml((res.expected || {}).action || '-')} · 实际 <span class="badge ${badge}">${escapeHtml(action)}</span></span></div>
+      <span class="text-muted text-xs">风险 ${Math.round((actual.risk_score || 0) * 100)}% · 延迟 ${actual.latency_ms != null ? actual.latency_ms + ' ms' : '-'}</span>
+    </div>
+    <div style="margin-top:6px;">${escapeHtml(actual.reason || res.summary || '')}</div>
+    ${rules ? `<div class="text-muted" style="margin-top:4px;">命中规则：${rules}</div>` : ''}
+    ${actual.requires_approval ? '<div class="text-muted" style="margin-top:4px;">处置要求：需人工审批</div>' : ''}`;
+}
+
+async function runLabScenario(scenarioId) {
+  const btn = document.getElementById('lab-run-' + scenarioId);
+  if (btn) { btn.disabled = true; btn.textContent = '运行中...'; }
+  try {
+    const res = await apiFetch('/lab/scenarios/' + encodeURIComponent(scenarioId) + '/run', { method: 'POST' });
+    renderLabScenarioResult(scenarioId, res);
+    showToast((res.passed ? '剧本通过：' : '剧本未通过：') + ((res.scenario || {}).name || scenarioId), res.passed ? 'success' : 'warning');
+  } catch (e) {
+    showToast('剧本运行失败: ' + (e.message || '未知错误'), 'error', 3000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '运行剧本'; }
+  }
+}
+
+async function runAllLabScenarios() {
+  const btn = document.getElementById('lab-run-all-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '运行中...'; }
+  try {
+    const data = await apiFetch('/lab/scenarios/run-all', { method: 'POST' });
+    (data.results || []).forEach(function (r) {
+      if (r && r.scenario && r.scenario.id) renderLabScenarioResult(r.scenario.id, r);
+    });
+    showToast(`剧本运行完成：${data.passed || 0}/${data.total || 0} 通过`, data.failed ? 'warning' : 'success');
+  } catch (e) {
+    showToast('批量运行剧本失败: ' + (e.message || '未知错误'), 'error', 3000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '运行全部剧本'; }
+  }
+}
+
 async function loadLabPage() {
   const flags = window._featureFlags || {};
   document.querySelectorAll('[data-lab-feature]').forEach(function (card) {
     const feature = card.dataset.labFeature;
     card.style.display = (feature === 'scan' || flags[feature] !== false) ? '' : 'none';
   });
+  loadLabScenarios();
   try {
     const [overview, logs] = await Promise.all([
       apiFetch('/dashboard/overview?source=scan', { silent: true }),
@@ -1077,6 +1187,10 @@ function _resolveHashTarget(hash) {
 
 // 切页公共逻辑：高亮 nav、切换 page、按需加载、焦点转移到 h2（P3⑪ 无障碍）
 function _switchToPage(page, ragMode) {
+  // 资产台账/评测页是管理员视图；普通用户深链直接回到总览。
+  if ((page === 'inventory' || page === 'evaluation') && _currentUser && _currentUser.role !== 'admin') {
+    return _switchToPage('dashboard');
+  }
   const notifPanel = document.getElementById('notif-panel');
   if (notifPanel) notifPanel.classList.add('hidden');
   // 功能开关关闭的页面已被 applyFeatureVisibility 隐藏：直接跳回总览，
@@ -1110,7 +1224,7 @@ function _switchToPage(page, ragMode) {
   // 焦点转移到 section-header h2（键盘用户切页后无需重新 Tab 全程）
   const h2 = pageEl.querySelector('.section-header h2');
   if (h2) { h2.setAttribute('tabindex', '-1'); h2.focus({ preventScroll: false }); h2.addEventListener('blur', () => h2.removeAttribute('tabindex'), { once: true }); }
-  const loaders = { dashboard: loadDashboard, gateway: loadGatewayPage, lab: loadLabPage, audit: loadAuditLogs, evaluation: loadEvalHistory, rag: () => { updateRagModeUI(); loadRagStats(); loadRagDocuments(); loadRagSourceManager(); }, agent: () => { _initAgentPage(); initModelSelector('agent'); }, trends: loadTrends, monitor: () => { applyWsSourceFilter(); }, settings: loadSettings, rules: loadRules, llm: () => { _initLLMPage(); }, mcp: loadMcp };
+  const loaders = { dashboard: loadDashboard, inventory: loadInventoryPage, gateway: loadGatewayPage, lab: loadLabPage, audit: loadAuditLogs, evaluation: loadEvalHistory, rag: () => { updateRagModeUI(); loadRagStats(); loadRagDocuments(); loadRagSourceManager(); }, agent: () => { _initAgentPage(); initModelSelector('agent'); }, trends: loadTrends, monitor: () => { applyWsSourceFilter(); }, settings: loadSettings, rules: loadRules, llm: () => { _initLLMPage(); }, mcp: loadMcp };
   if (loaders[page]) loaders[page]();
   // 初始化模型选择器（scan/agent 页面）
   if (page === 'scan') initModelSelector('scan');
@@ -1318,6 +1432,106 @@ document.addEventListener('DOMContentLoaded', () => {
   checkSessionOnLoad();
 });
 
+// ═══════════════════════════════════════════════ Inventory (read-only asset ledger)
+const _inventoryPageTargets = {
+  models: 'llm',
+  'api-keys': 'settings',
+  'rule-detectors': 'rules',
+  'agent-sessions': 'agent',
+  'mcp-tools': 'mcp',
+  rag: 'rag',
+};
+
+function _inventoryBadge(item) {
+  var risk = String(item.risk || '').toLowerCase();
+  if (risk === 'high') return 'badge-block';
+  if (risk === 'attention') return 'badge-review';
+  var status = String(item.status || '').toLowerCase();
+  if (status === 'active' || status === 'configured') return 'badge-allow';
+  if (status === 'expired' || status === 'revoked' || status === 'unconfigured' || status === 'empty') return 'badge-review';
+  if (status === 'disabled' || status === 'unavailable') return 'badge-encoding';
+  return 'badge-encoding';
+}
+
+function _renderInventoryGroup(group) {
+  var target = _inventoryPageTargets[group.id];
+  var items = group.items || [];
+  var rows = items.length ? items.map(function (item) {
+    return `
+      <div class="inventory-item">
+        <div class="inventory-item-main">
+          <strong title="${escapeHtml(item.name || '-')}">${escapeHtml(item.name || '-')}</strong>
+          <small title="${escapeHtml(item.meta || '')}">${escapeHtml(item.meta || '')}</small>
+        </div>
+        <div class="inventory-item-side">
+          <span class="badge ${_inventoryBadge(item)}">${escapeHtml(item.status_label || item.status || '-')}</span>
+          <span class="inventory-item-time">${item.updated_at ? formatTime(item.updated_at) : ''}</span>
+        </div>
+      </div>`;
+  }).join('') : '<div class="inventory-empty">暂无资产</div>';
+  return `
+    <section class="panel inventory-group">
+      <div class="panel-head">
+        <div><h3>${escapeHtml(group.label || '')}</h3><p>${escapeHtml(group.description || '')}</p></div>
+        <div class="flex gap-8" style="align-items:center;">
+          <span class="panel-meta">${Number(group.count || 0)} 项</span>
+          ${target ? `<button class="btn btn-outline btn-xs" onclick="_switchToPage('${escapeJsStr(target)}')">打开</button>` : ''}
+        </div>
+      </div>
+      <div class="inventory-items">${rows}</div>
+    </section>`;
+}
+
+function renderInventory(data) {
+  var summaryEl = document.getElementById('inventory-summary');
+  var groupsEl = document.getElementById('inventory-groups');
+  if (!summaryEl || !groupsEl) return;
+  var s = (data && data.summary) || {};
+  summaryEl.innerHTML = `
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">资产总数</span></div>
+      <div class="value">${Number(s.total || 0)}</div>
+      <div class="sub"><span class="status-dot primary"></span>跨 6 类安全资产</div>
+    </div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">上游模型</span></div>
+      <div class="value">${Number(s.models || 0)}</div>
+      <div class="sub"><span class="status-dot primary"></span>可被网关与评测调用</div>
+    </div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">访问凭证</span></div>
+      <div class="value">${Number(s.api_keys || 0)}</div>
+      <div class="sub"><span class="status-dot warning"></span>API Key 与作用域</div>
+    </div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">需要关注</span></div>
+      <div class="value">${Number(s.attention || 0)}</div>
+      <div class="sub"><span class="status-dot danger"></span>高风险或未配置项</div>
+    </div>
+    <div class="stat-card kpi-card">
+      <div class="kpi-head"><span class="label">规则检测器</span></div>
+      <div class="value">${Number(s.rule_detectors || 0)}</div>
+      <div class="sub"><span class="status-dot success"></span>当前已加载规则库</div>
+      </div>`;
+  groupsEl.innerHTML = (data && data.groups || []).map(_renderInventoryGroup).join('');
+}
+
+async function loadInventoryPage() {
+  var page = document.getElementById('page-inventory');
+  if (!page || !page.classList.contains('active')) return;
+  if (!_currentUser || _currentUser.role !== 'admin') {
+    return _switchToPage('dashboard');
+  }
+  try {
+    var data = await apiFetch('/inventory/summary', { silent: true });
+    renderInventory(data || {});
+  } catch (e) {
+    var groupsEl = document.getElementById('inventory-groups');
+    if (groupsEl) groupsEl.innerHTML = '<div class="table-empty">资产台账加载失败，请确认管理员会话有效。</div>';
+    showToast('资产台账加载失败', 'error', 3000);
+  }
+}
+
 // ═══════════════════════════════════════════════ Dashboard
 let chartDaily = null, chartRisk = null, autoRefreshTimer = null;
 
@@ -1350,6 +1564,11 @@ async function loadDashboard() {
 async function loadSetupStatus() {
   const box = document.getElementById('setup-checklist');
   if (!box) return;
+  // 首次接入清单只面向管理员（其中包含上游模型/API Key 等全局配置入口）
+  if (!_currentUser || _currentUser.role !== 'admin') {
+    box.classList.add('hidden');
+    return;
+  }
   try {
     const data = await apiFetch('/dashboard/setup', { silent: true });
     if (data.ready || localStorage.getItem('aegis_setup_dismissed') === '1') {
@@ -1374,7 +1593,7 @@ async function loadSetupStatus() {
             <div class="setup-step-body">
               <div class="setup-step-title">${escapeHtml(step.label)}</div>
               <div class="setup-step-desc">${escapeHtml(step.description)}</div>
-              ${step.done ? '' : `<button class="setup-step-action" onclick="openSetupStep('${escapeHtml(step.key)}', '${escapeHtml(step.page)}')">${escapeHtml(step.action)} →</button>`}
+              ${step.done ? '' : `<button class="setup-step-action" onclick="openSetupStep('${escapeJsStr(step.key)}', '${escapeJsStr(step.page)}')">${escapeHtml(step.action)} →</button>`}
             </div>
           </div>`;
         }).join('')}
@@ -1419,7 +1638,7 @@ async function loadNotifications() {
         <div style="min-width:0;">
           <div class="notif-item-title">${escapeHtml(item.title || '')}</div>
           <div class="notif-item-desc">${escapeHtml(item.description || '')}</div>
-          <a href="#" onclick="event.preventDefault();openNotification('${escapeHtml(item.id || '')}','${escapeHtml(item.page || 'dashboard')}')">${escapeHtml(item.action || '查看')} →</a>
+          <a href="#" onclick="event.preventDefault();openNotification('${escapeJsStr(item.id || '')}','${escapeJsStr(item.page || 'dashboard')}')">${escapeHtml(item.action || '查看')} →</a>
         </div>
       </div>`;
     }).join('');
@@ -1439,8 +1658,8 @@ function toggleNotifications(event) {
 function openNotification(id, page) {
   document.getElementById('notif-panel').classList.add('hidden');
   if (id === 'api_key_missing') { openApiKeySettings(); return; }
-  if (id === 'recent_gateway_blocks') { openScopedAudit('gateway'); return; }
-  if (id === 'pending_reviews') { openScopedAudit('all'); return; }
+  if (id === 'recent_gateway_blocks') { openScopedAudit('gateway', { action: 'BLOCK' }); return; }
+  if (id === 'pending_reviews') { openScopedAudit('all', { auditStatus: 'pending' }); return; }
   if (page === 'llm') { _switchToPage('llm'); return; }
   if (page === 'gateway') { _switchToPage('gateway'); return; }
   _switchToPage(page || 'dashboard');
@@ -1574,7 +1793,8 @@ async function loadGatewayPage() {
     ['上游模型', configured ? `${escapeHtml(status.upstream_model || '-')} · ${escapeHtml(status.upstream_provider || '-')}` : '未配置'],
     ['输入扫描', status.scan_input ? '开启' : '关闭'],
     ['输出扫描', status.scan_output ? '开启' : '关闭'],
-    ['流式缓冲', status.buffer_stream ? '开启（整段扫描后下发）' : '关闭（仅输入防护）'],
+    ['流式模式', status.stream_mode === 'strict' ? 'strict（先完整检查再下发，延迟较高但可完整拦截）' : status.stream_mode === 'off' ? 'off（仅做输入防护，输出直接透传）' : 'fast（实时流式：逐块 PII 脱敏，命中高危内容后立即终止后续输出）'],
+    ['审计 Prompt 脱敏', status.audit_prompt_mask ? '开启' : '关闭'],
     ['REVIEW 处置', status.review_action === 'allow' ? '放行' : '拦截'],
     ['LLM Judge', status.llm_judge ? '开启' : '关闭'],
     ['审计写入', status.audit ? '开启' : '关闭'],
@@ -1768,8 +1988,24 @@ function copyGatewaySample() {
   if (pre) copyToClipboard(pre.textContent, '');
 }
 
-function openScopedAudit(source) {
+function openScopedAudit(source, filters) {
   setScopeSource(source || _scopeSource);
+  const opts = filters || {};
+  if (opts.resetFilters !== false) {
+    const setVal = function (id, value) {
+      const el = document.getElementById(id);
+      if (el) el.value = value || '';
+    };
+    setVal('audit-filter', opts.action || '');
+    setVal('audit-status-filter', opts.auditStatus || '');
+    setVal('audit-feedback-filter', opts.feedback || '');
+    if (!opts.keepSearch) {
+      setVal('audit-search', '');
+      setVal('audit-date-start', '');
+      setVal('audit-date-end', '');
+    }
+  }
+  _pager.audit.page = 0;
   _switchToPage('audit');
   if (typeof loadAuditLogs === 'function') loadAuditLogs();
 }
@@ -1779,6 +2015,9 @@ function openGatewayAudit() {
 }
 
 function openApiKeySettings() {
+  if (!_currentUser || _currentUser.role !== 'admin') {
+    return showToast('仅管理员可管理 API Key', 'warning');
+  }
   _switchToPage('settings');
   if (typeof switchSettingsTab === 'function') switchSettingsTab('apikeys');
 }
@@ -2110,9 +2349,12 @@ async function loadAuditLogs() {
   const startDate = document.getElementById('audit-date-start').value;
   const endDate = document.getElementById('audit-date-end').value;
   const p = _pager.audit;
+  const feedbackEl = document.getElementById('audit-feedback-filter');
+  const feedback = feedbackEl ? feedbackEl.value : '';
   let url = '/audit/logs?limit=' + p.pageSize + '&offset=' + (p.page * p.pageSize);
   if (action) url += '&action=' + action;
   if (auditStatus) url += '&audit_status=' + auditStatus;
+  if (feedback) url += '&feedback=' + encodeURIComponent(feedback);
   if (source) url += '&source=' + encodeURIComponent(source);
   if (q) url += '&q=' + encodeURIComponent(q);
   if (startDate) url += '&start_date=' + startDate;
@@ -2143,6 +2385,11 @@ function onAuditFilterChange() {
 
 function renderAuditStats(stats, q, matchedTotal) {
   if (!stats) return;
+  const fbTotal = stats.feedback_total || 0;
+  const fpRate = stats.false_positive_rate;
+  const fbSummary = fbTotal > 0 && fpRate !== null && fpRate !== undefined
+    ? `<strong style="color:${Number(fpRate) > 20 ? 'var(--danger)' : 'var(--success)'};">${Number(fpRate).toFixed(1)}%</strong>`
+    : '<span class="text-muted">—</span>';
   document.getElementById('audit-stats').innerHTML = `
     <div class="flex gap-16 flex-wrap" style="align-items:center;">
       <div><span class="text-muted">${escapeHtml(stats.source_label || '全部来源')} · 近 ${stats.period_days} 天: </span><strong>${stats.total_scans}</strong></div>
@@ -2152,8 +2399,21 @@ function renderAuditStats(stats, q, matchedTotal) {
       <div><span class="text-muted">待审核: </span><strong style="color:var(--warning);">${stats.audit_pending || 0}</strong></div>
       <div><span class="text-muted">已通过: </span><strong style="color:var(--success);">${stats.audit_approved || 0}</strong></div>
       <div><span class="text-muted">已拒绝: </span><strong style="color:var(--danger);">${stats.audit_rejected || 0}</strong></div>
+      <span style="color:var(--border);">|</span>
+      <div title="人工标注误报数 / 已标注总数"><span class="text-muted">已标注: </span><strong>${fbTotal}</strong><span class="text-muted"> · 误报率: </span>${fbSummary}</div>
       ${q ? `<div class="text-muted">搜索“${escapeHtml(q)}”命中 <strong>${matchedTotal || 0}</strong> 条</div>` : ''}
     </div>`;
+}
+
+function auditFeedbackBadge(feedback) {
+  if (!feedback) return '';
+  const meta = {
+    false_positive: { label: '误报', cls: 'badge-block' },
+    false_negative: { label: '漏报', cls: 'badge-review' },
+    confirmed: { label: '确认无误', cls: 'badge-allow' },
+  }[feedback];
+  if (!meta) return '';
+  return `<span class="badge ${meta.cls}" title="人工判定反馈">${meta.label}</span>`;
 }
 
 // 来源徽章：生产、验证、评测和历史未标记一眼区分
@@ -2170,6 +2430,21 @@ function auditStatusBadge(status) {
   if (status === 'approved') return '<span class="badge badge-allow">✓ 已通过</span>';
   if (status === 'rejected') return '<span class="badge badge-block">✕ 已拒绝</span>';
   return '<span class="text-muted text-xs">—</span>';
+}
+
+// 执行状态徽章：区分「策略判定」和「实际执行结果」
+function auditEnforcementBadge(status, label) {
+  const map = {
+    observed: ['badge-encoding', '仅观测'],
+    blocked_gateway: ['badge-block', '网关阻断'],
+    sanitized_gateway: ['badge-review', '网关已脱敏'],
+    blocked_agent: ['badge-block', 'Agent 阻断'],
+    pending: ['badge-review', '待审批'],
+    not_checked: ['badge-encoding', '未检查'],
+    unknown: ['badge-encoding', '未知'],
+  };
+  const item = map[status] || ['badge-encoding', status || '未知'];
+  return '<span class="badge ' + item[0] + '">' + escapeHtml(label || item[1]) + '</span>';
 }
 
 // 检测因编码丢失导致的乱码 prompt（全是 ? 字符或主要由 ? 组成）
@@ -2207,6 +2482,9 @@ function renderAuditTable(data) {
       if (isAdmin && log.audit_status === 'pending') {
         ops += ` <button class="btn btn-primary btn-xs" onclick="openAuditReviewModal(${log.id})">审核</button>`;
       }
+      if (isAdmin && log.trace_id) {
+        ops += ` <button class="btn btn-outline btn-xs" onclick="openTraceTimeline('${escapeJsStr(log.trace_id)}')">轨迹</button>`;
+      }
       return `<tr>
         <td class="audit-col-id" style="color:var(--text-muted);">#${log.id}</td>
         <td style="font-size:11px;color:var(--text-muted);white-space:nowrap;"><div>${dateStr}</div><div style="font-size:10px;">${timeOnly}</div></td>
@@ -2214,10 +2492,10 @@ function renderAuditTable(data) {
         <td class="audit-col-secondary">${rulePct}%</td>
         <td class="audit-col-secondary">${llmPct}%</td>
         <td><div class="flex" style="align-items:center;gap:8px;"><span class="text-sm">${riskPct}%</span><div class="risk-bar" style="width:56px;"><div class="risk-bar-fill ${riskCls}" style="width:${riskPct}%;"></div></div></div></td>
-        <td><span class="badge ${badgeCls}">${log.action}</span></td>
-        <td>${auditStatusBadge(log.audit_status)}</td>
+        <td><span class="badge ${badgeCls}">${log.action}</span><div style="margin-top:4px;">${auditEnforcementBadge(log.enforcement_status, log.enforcement_label)}</div></td>
+        <td>${auditStatusBadge(log.audit_status)}${log.feedback ? `<div style="margin-top:4px;">${auditFeedbackBadge(log.feedback)}</div>` : ''}</td>
         <td class="audit-col-secondary text-sm text-muted">${log.latency_ms || 0}ms</td>
-        <td><div class="flex gap-4" style="flex-wrap:nowrap;">${ops}</div></td>
+        <td><div class="flex gap-4" style="flex-wrap:wrap;">${ops}</div></td>
       </tr>`;
     }).join('');
   }
@@ -2227,6 +2505,9 @@ async function viewAuditDetail(id) {
   try {
     const log = await apiFetch('/audit/logs/' + id);
     const isAdmin = _currentUser && _currentUser.role === 'admin';
+    const traceBtn = (isAdmin && log.trace_id)
+      ? ` <button class="btn btn-outline btn-xs" onclick="openTraceTimeline('${escapeJsStr(log.trace_id)}')">查看轨迹</button>`
+      : '';
     // 审核信息块：仅 action=REVIEW 时展示
     let auditBlock = '';
     if (log.action === 'REVIEW') {
@@ -2245,6 +2526,27 @@ async function viewAuditDetail(id) {
           ${reviewBtns}
         </div>`;
     }
+    const fbLabels = { false_positive: '误报', false_negative: '漏报', confirmed: '确认无误' };
+    const fbValues = ['false_positive', 'false_negative', 'confirmed'];
+    const currentFb = log.feedback || '';
+    const fbBadge = currentFb
+      ? `<span class="badge ${currentFb === 'confirmed' ? 'badge-allow' : 'badge-block'}">${escapeHtml(fbLabels[currentFb] || currentFb)}</span>`
+      : '<span class="text-muted text-xs">未标注</span>';
+    const feedbackBlock = `
+      <div class="mb-16 p-12" style="background:var(--bg-input);border-radius:8px;border:1px solid var(--border);">
+        <div class="flex-between mb-8">
+          <strong>判定反馈</strong>
+          ${fbBadge}
+        </div>
+        <div class="text-muted text-xs mb-8">标注真实判定结果，用于统计误报率/漏报率（仅管理员可标注）。${log.feedback_by ? ` 最近标注：${escapeHtml(log.feedback_by)} · ${formatTime(log.feedback_at, '-')}` : ''}</div>
+        ${isAdmin ? `<div class="flex gap-8 flex-wrap" style="align-items:center;">
+          <input class="form-input" id="audit-feedback-note" placeholder="备注（可选）" value="${escapeAttr(log.feedback_note || '')}" style="flex:1;min-width:160px;">
+          <button class="btn btn-outline btn-xs" onclick="submitAuditFeedback(${log.id}, 'false_positive')">标记误报</button>
+          <button class="btn btn-outline btn-xs" onclick="submitAuditFeedback(${log.id}, 'false_negative')">标记漏报</button>
+          <button class="btn btn-outline btn-xs" onclick="submitAuditFeedback(${log.id}, 'confirmed')">确认无误</button>
+          ${currentFb ? `<button class="btn btn-ghost btn-xs" onclick="submitAuditFeedback(${log.id}, 'clear')">清除标注</button>` : ''}
+        </div>` : ''}
+      </div>`;
     document.getElementById('audit-detail-content').innerHTML = `
       <div class="mb-16"><strong>Prompt:</strong><pre style="background:var(--bg-input);padding:14px;border-radius:8px;margin-top:8px;white-space:pre-wrap;font-size:13px;line-height:1.6;border:1px solid var(--border);">${formatPromptDisplay(log.prompt)}</pre></div>
       <div class="stat-grid mb-16" style="grid-template-columns:repeat(4,1fr);">
@@ -2254,8 +2556,10 @@ async function viewAuditDetail(id) {
         <div class="stat-card"><div class="label">延迟</div><div class="value" style="font-size:18px;">${log.latency_ms} ms</div></div>
       </div>
       <div class="mb-16"><strong>来源:</strong> ${auditSourceBadge(log.source, log.source_label)} | <strong>用户:</strong> ${escapeHtml(log.user_id || '-')} | <strong>IP:</strong> ${escapeHtml(log.client_ip || '-')}</div>
-      <div class="mb-16"><strong>操作:</strong> <span class="badge ${log.action==='BLOCK'?'badge-block':log.action==='REVIEW'?'badge-review':'badge-allow'}">${log.action}</span> | <strong>原因:</strong> ${escapeHtml(log.reason)}</div>
+      <div class="mb-16"><strong>操作:</strong> <span class="badge ${log.action==='BLOCK'?'badge-block':log.action==='REVIEW'?'badge-review':'badge-allow'}">${log.action}</span> | <strong>执行状态:</strong> ${auditEnforcementBadge(log.enforcement_status, log.enforcement_label)} | <strong>Trace:</strong> ${log.trace_id ? `<span class="trace-id-inline">${escapeHtml(log.trace_id)}</span>${traceBtn}` : '<span class="text-muted">—</span>'}</div>
+      <div class="mb-16"><strong>原因:</strong> ${escapeHtml(log.reason)}</div>
       ${auditBlock}
+      ${feedbackBlock}
       <div class="mb-16"><strong>匹配规则:</strong> ${escapeHtml(log.matched_rules || '无')}</div>
       <div class="mb-16"><strong>LLM Judge:</strong><pre style="background:var(--bg-input);padding:10px;border-radius:8px;margin-top:4px;font-size:12px;max-height:150px;overflow:auto;border:1px solid var(--border);">${escapeHtml(JSON.stringify(log.judge, null, 2))}</pre></div>
       <div><strong>检测详情:</strong><pre style="background:var(--bg-input);padding:10px;border-radius:8px;margin-top:4px;font-size:12px;max-height:200px;overflow:auto;border:1px solid var(--border);">${escapeHtml(JSON.stringify(log.detections, null, 2))}</pre></div>`;
@@ -2265,7 +2569,93 @@ async function viewAuditDetail(id) {
   }
 }
 
+async function submitAuditFeedback(logId, feedback) {
+  const noteEl = document.getElementById('audit-feedback-note');
+  const note = noteEl ? noteEl.value.trim() : '';
+  try {
+    let url = '/audit/' + logId + '/feedback?feedback=' + encodeURIComponent(feedback);
+    if (note) url += '&note=' + encodeURIComponent(note);
+    await apiFetch(url, { method: 'POST' });
+    showToast('判定反馈已保存', 'success', 2000);
+    await viewAuditDetail(logId);
+    if (typeof loadAuditLogs === 'function') loadAuditLogs();
+  } catch (e) {
+    showToast('保存判定反馈失败: ' + (e.message || '未知错误'), 'error', 3000);
+  }
+}
+
 function closeModal() { document.getElementById('audit-modal').classList.add('hidden'); }
+
+// ═══════════════════════════════════════════════ Trace Timeline
+function closeTraceModal() {
+  document.getElementById('trace-modal').classList.add('hidden');
+}
+
+function _traceEventClass(event) {
+  var status = String(event.enforcement_status || '');
+  if (status.indexOf('blocked') === 0) return 'is-blocked';
+  if (status === 'pending') return 'is-pending';
+  if (event.type === 'message') return 'is-message';
+  return '';
+}
+
+function _renderTraceTimeline(data) {
+  var events = (data && data.events) || [];
+  if (!events.length) {
+    return '<div class="table-empty">该 Trace 暂无事件。旧数据没有 trace_id，只有新写入的请求可查看完整轨迹。</div>';
+  }
+  var summary = data.summary || {};
+  var summaryHtml = `
+    <div class="trace-summary">
+      <span class="badge badge-encoding">决策 ${Number(summary.decisions || 0)}</span>
+      <span class="badge badge-encoding">消息 ${Number(summary.messages || 0)}</span>
+      <span class="badge badge-encoding">审批 ${Number(summary.approvals || 0)}</span>
+      <span class="badge ${summary.blocked ? 'badge-block' : 'badge-allow'}">已阻断 ${Number(summary.blocked || 0)}</span>
+    </div>`;
+  var rows = events.map(function (event) {
+    var actionCls = event.action === 'BLOCK' ? 'badge-block' : event.action === 'REVIEW' ? 'badge-review' : 'badge-allow';
+    var meta = [];
+    if (event.action) meta.push('<span>操作 ' + escapeHtml(event.action) + '</span>');
+    if (event.risk !== undefined && event.risk !== null) meta.push('<span>风险 ' + (Number(event.risk) * 100).toFixed(0) + '%</span>');
+    if (event.source_label) meta.push('<span>' + escapeHtml(event.source_label) + '</span>');
+    if (event.type === 'approval' && event.approval_status) meta.push('<span>审批 ' + escapeHtml(event.approval_status) + '</span>');
+    if (event.scope) meta.push('<span>范围 ' + escapeHtml(event.scope) + '</span>');
+    return `
+      <div class="trace-event ${_traceEventClass(event)}">
+        <span class="trace-event-dot"></span>
+        <div class="trace-event-head">
+          <strong>${escapeHtml(event.title || '事件')}</strong>
+          <span class="badge ${actionCls}">${escapeHtml(event.action || '-')}</span>
+          ${auditEnforcementBadge(event.enforcement_status, event.enforcement_label)}
+          <span class="trace-event-time">${formatTime(event.time)}</span>
+        </div>
+        <div class="trace-event-desc">${escapeHtml(event.description || '')}</div>
+        <div class="trace-event-meta">${meta.join('')}</div>
+      </div>`;
+  }).join('');
+  return summaryHtml + '<div class="trace-timeline">' + rows + '</div>';
+}
+
+async function openTraceTimeline(traceId) {
+  if (!traceId) return;
+  if (!_currentUser || _currentUser.role !== 'admin') {
+    return showToast('仅管理员可查看事件轨迹', 'warning');
+  }
+  var modal = document.getElementById('trace-modal');
+  var content = document.getElementById('trace-content');
+  var idEl = document.getElementById('trace-modal-id');
+  if (!modal || !content) return;
+  if (idEl) idEl.textContent = '· ' + traceId;
+  content.innerHTML = '<div class="skeleton skeleton-text"></div><div class="skeleton skeleton-text short"></div>';
+  modal.classList.remove('hidden');
+  try {
+    var data = await apiFetch('/audit/trace/' + encodeURIComponent(traceId), { silent: true });
+    content.innerHTML = _renderTraceTimeline(data || {});
+  } catch (e) {
+    content.innerHTML = '<div class="table-empty">轨迹加载失败：' + escapeHtml(e.message || '未知错误') + '</div>';
+    showToast('事件轨迹加载失败', 'error', 3000);
+  }
+}
 
 // ═══════════════════════════════════════════════ Audit Review (人工审核)
 var _auditReviewTargetId = null;
@@ -2332,33 +2722,20 @@ async function submitAuditReview(decision) {
 }
 
 // ═══════════════════════════════════════════════ Evaluation
-// 顶层标签切换：评测结果 / 红队测试 / 评测历史
+// 顶层标签切换：评测结果 / 评测历史
 function switchEvalTab(tab) {
   document.querySelectorAll('[data-eval-tab]').forEach(t => t.classList.toggle('active', t.dataset.evalTab === tab));
   document.querySelectorAll('[data-eval-panel]').forEach(p => p.classList.toggle('hidden', p.dataset.evalPanel !== tab));
 }
 
-var _evalMode = null; // 'run' or 'compare'
-
 async function openEvalModelModal(mode) {
-  _evalMode = mode;
   const title = document.getElementById('eval-model-modal-title');
   const desc = document.getElementById('eval-model-modal-desc');
   const btn = document.getElementById('eval-model-confirm-btn');
-  if (mode === 'compare') {
-    title.textContent = '选择对比模型';
-    desc.textContent = '请至少选择 2 个模型进行对比';
-    btn.textContent = '开始测试连接';
-  } else {
-    title.textContent = '选择评测模型';
-    desc.textContent = '请选择要评测的模型（可多选）';
-    btn.textContent = '开始测试连接';
-  }
-  // 重置状态
-  document.getElementById('eval-model-test-result').classList.add('hidden');
-  document.getElementById('eval-model-test-result').innerHTML = '';
+  title.textContent = '选择评测模型';
+  desc.textContent = '选择要评测的模型（可多选；不选则使用默认模型/规则流水线）';
   btn.disabled = false;
-  btn.textContent = '开始测试连接';
+  btn.textContent = '开始评测';
   btn.onclick = confirmEvalModelSelection;
   await loadEvalModelList();
   document.getElementById('eval-model-select-modal').classList.remove('hidden');
@@ -2366,7 +2743,6 @@ async function openEvalModelModal(mode) {
 
 function closeEvalModelModal() {
   document.getElementById('eval-model-select-modal').classList.add('hidden');
-  _evalMode = null;
 }
 
 async function loadEvalModelList() {
@@ -2395,84 +2771,22 @@ async function loadEvalModelList() {
   }
 }
 
-function switchToLLMConfig() {
-  closeEvalModelModal();
-  window.location.hash = 'llm';
-  _switchToPage('llm');
-}
-
 async function confirmEvalModelSelection() {
   const checkboxes = document.querySelectorAll('.eval-model-checkbox:checked');
   const selectedIds = Array.from(checkboxes).map(cb => parseInt(cb.value));
-  const selectedLabels = Array.from(checkboxes).map(cb => cb.dataset.label);
-
-  // 验证选择数量
-  if (_evalMode === 'compare' && selectedIds.length < 2) {
-    showToast('模型对比至少需要选择 2 个模型', 'warning');
-    return;
-  }
-  if (selectedIds.length === 0) {
-    showToast('请至少选择一个模型', 'warning');
-    return;
-  }
-
-  // 禁用按钮，显示测试中
   const btn = document.getElementById('eval-model-confirm-btn');
-  const resultDiv = document.getElementById('eval-model-test-result');
-  btn.disabled = true;
-  btn.textContent = '测试连接中...';
-  resultDiv.classList.remove('hidden');
-  resultDiv.innerHTML = '<div class="text-muted text-xs">正在测试模型连接...</div>';
-
+  if (btn) { btn.disabled = true; btn.textContent = '启动中...'; }
+  closeEvalModelModal();
   try {
-    // 批量测试连接
-    const testData = await apiFetch('/evaluation/batch-test-connection', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model_ids: selectedIds }),
-    });
-
-    // 显示测试结果
-    const results = testData.results || {};
-    let html = '<div style="font-size:12px;">';
-    let allPassed = true;
-    for (const [id, r] of Object.entries(results)) {
-      const icon = r.status === 'success' ? '✅' : '❌';
-      const color = r.status === 'success' ? 'var(--success)' : 'var(--danger)';
-      html += `<div style="margin-bottom:4px;color:${color};">${icon} ${escapeHtml(r.label)} — ${escapeHtml(r.message)}</div>`;
-      if (r.status !== 'success') allPassed = false;
-    }
-    html += '</div>';
-
-    if (!allPassed) {
-      html += '<div class="text-danger text-xs mt-8" style="font-weight:600;">存在模型连接失败，无法继续运行。请检查模型配置后重试。</div>';
-      resultDiv.innerHTML = html;
-      btn.disabled = false;
-      btn.textContent = '重新测试连接';
-      return;
-    }
-
-    html += '<div class="text-success text-xs mt-8" style="font-weight:600;">全部模型连接成功，即将开始...</div>';
-    resultDiv.innerHTML = html;
-
-    // 连接全部通过，关闭弹窗并执行
-    closeEvalModelModal();
-
-    if (_evalMode === 'compare') {
-      await doModelCompareWithModels(selectedIds);
-    } else {
-      await doRunEvalWithModels(selectedIds);
-    }
-  } catch (e) {
-    resultDiv.innerHTML = '<div class="text-danger text-xs">连接测试失败：' + escapeHtml(e.message || '未知错误') + '</div>';
-    btn.disabled = false;
-    btn.textContent = '重新测试连接';
+    await doRunEvalWithModels(selectedIds.length ? selectedIds : null);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '开始评测'; }
   }
 }
 
 // ── 评测进度轮询 ──────────────────────────────────────────────
 let _evalPollInterval = null;
-let _evalCurrentMode = null; // 'run' | 'compare'
+let _evalCurrentMode = null; // 'run'
 
 function _setDotClass(cls) {
   const dot = document.getElementById('eval-progress-icon');
@@ -2482,7 +2796,6 @@ function _setDotClass(cls) {
 
 function showEvalControls(running, opts = {}) {
   const runBtn = document.getElementById('eval-run-btn');
-  const compareBtn = document.getElementById('eval-compare-btn');
   const pauseBtn = document.getElementById('eval-pause-btn');
   const resumeBtn = document.getElementById('eval-resume-btn');
   const stopBtn = document.getElementById('eval-stop-btn');
@@ -2490,23 +2803,19 @@ function showEvalControls(running, opts = {}) {
 
   if (running) {
     runBtn.style.display = 'none';
-    compareBtn.style.display = 'none';
     pauseBtn.style.display = 'inline-flex';
     resumeBtn.style.display = 'none';
     stopBtn.style.display = 'inline-flex';
     progressBar.classList.remove('hidden');
     runBtn.disabled = true;
-    compareBtn.disabled = true;
     _setDotClass('eval-dot-running');
   } else {
     runBtn.style.display = 'inline-flex';
-    compareBtn.style.display = 'inline-flex';
     pauseBtn.style.display = 'none';
     resumeBtn.style.display = 'none';
     stopBtn.style.display = 'none';
     progressBar.classList.add('hidden');
     runBtn.disabled = false;
-    compareBtn.disabled = false;
     if (opts.stopped) _setDotClass('eval-dot-stopped');
     else if (opts.paused) _setDotClass('eval-dot-paused');
     else _setDotClass('eval-dot-done');
@@ -2534,11 +2843,7 @@ function startEvalPolling(mode) {
           try {
             const r = await apiFetch('/evaluation/last-result');
             if (r && r.available && r.result) {
-              if (_evalCurrentMode === 'compare') {
-                renderCompareResult(r.result);
-              } else {
-                renderEvalFinalResult(r.result);
-              }
+              renderEvalFinalResult(r.result);
               loadEvalHistory();
               if (r.result.cancelled) {
                 showToast(status.message || '评测已取消', 'warning');
@@ -2598,7 +2903,7 @@ function updateEvalProgress(status) {
   if (sampleEl) sampleEl.textContent = tsTotal > 0 ? `样本进度: ${tsCur}/${tsTotal}` : '样本进度: -';
 
   const isCompare = status.mode === 'compare';
-  const runLabel = isCompare ? '模型对比' : '评测运行';
+  const runLabel = isCompare ? '多模型评测' : '评测运行';
 
   if (status.paused) {
     label.textContent = (isCompare ? '对比' : '评测') + '已暂停';
@@ -2689,6 +2994,10 @@ function renderEvalFinalResult(result) {
     document.getElementById('eval-f1').textContent = '-';
     document.getElementById('eval-tpfp').textContent = '错误: ' + result.error;
     document.getElementById('eval-tnfn').textContent = '';
+    const avgEl = document.getElementById('eval-avg-latency');
+    const p95El = document.getElementById('eval-p95');
+    if (avgEl) avgEl.textContent = '-';
+    if (p95El) p95El.textContent = '-';
     return;
   }
   if (result.models) {
@@ -2713,6 +3022,10 @@ function renderMultiEvalResult(models) {
     document.getElementById('eval-f1').textContent = '-';
     document.getElementById('eval-tpfp').textContent = '-';
     document.getElementById('eval-tnfn').textContent = '';
+    const avgEl = document.getElementById('eval-avg-latency');
+    const p95El = document.getElementById('eval-p95');
+    if (avgEl) avgEl.textContent = '-';
+    if (p95El) p95El.textContent = '-';
     return;
   }
   if (entries.length === 1) {
@@ -2724,6 +3037,10 @@ function renderMultiEvalResult(models) {
       document.getElementById('eval-f1').textContent = '-';
       document.getElementById('eval-tpfp').textContent = data && data.error ? ('错误: ' + data.error) : (data && data.cancelled ? '评测已取消' : '-');
       document.getElementById('eval-tnfn').textContent = '';
+      const avgEl = document.getElementById('eval-avg-latency');
+      const p95El = document.getElementById('eval-p95');
+      if (avgEl) avgEl.textContent = '-';
+      if (p95El) p95El.textContent = '-';
       return;
     }
     renderEvalResult(data);
@@ -2734,6 +3051,10 @@ function renderMultiEvalResult(models) {
   document.getElementById('eval-precision').textContent = '-';
   document.getElementById('eval-recall').textContent = '-';
   document.getElementById('eval-f1').textContent = '-';
+  const multiAvgEl = document.getElementById('eval-avg-latency');
+  const multiP95El = document.getElementById('eval-p95');
+  if (multiAvgEl) multiAvgEl.textContent = '-';
+  if (multiP95El) multiP95El.textContent = '-';
 
   let html = '<div class="stat-grid mb-16" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">';
   for (const [label, data] of Object.entries(models)) {
@@ -2744,7 +3065,7 @@ function renderMultiEvalResult(models) {
     } else if (data.error) {
       html += `<div class="stat-card"><div class="label">${escapeHtml(label)}</div><div class="value" style="font-size:14px;color:var(--danger);">错误</div><div class="sub">${escapeHtml(String(data.error).substring(0, 60))}</div></div>`;
     } else {
-      html += `<div class="stat-card"><div class="label">${escapeHtml(label)}</div><div class="value" style="font-size:18px;color:var(--success);">F1: ${(data.f1*100).toFixed(1)}%</div><div class="sub">P:${(data.precision*100).toFixed(1)}% R:${(data.recall*100).toFixed(1)}% | 样本:${data.total}</div></div>`;
+      html += `<div class="stat-card"><div class="label">${escapeHtml(label)}</div><div class="value" style="font-size:18px;color:var(--success);">F1: ${(data.f1*100).toFixed(1)}%</div><div class="sub">P:${(data.precision*100).toFixed(1)}% R:${(data.recall*100).toFixed(1)}% | 样本:${data.total}${data.p95_latency_ms != null ? ' | P95:' + Number(data.p95_latency_ms).toFixed(0) + 'ms' : ''}</div></div>`;
     }
   }
   html += '</div>';
@@ -2766,62 +3087,8 @@ function renderMultiEvalResult(models) {
   switchEvalTab('result');
 }
 
-async function doModelCompareWithModels(modelIds) {
-  showEvalControls(true);
-  try {
-    const start = await apiFetch('/evaluation/model-compare', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model_ids: modelIds }),
-    });
-    if (start.status === 'started') {
-      startEvalPolling('compare');
-      showToast(start.message || '对比已启动', 'info');
-    } else {
-      showEvalControls(false);
-    }
-  } catch (e) {
-    showToast('启动对比失败: ' + (e.message || '未知错误'), 'error', 5000);
-    showEvalControls(false);
-  }
-}
-
-function renderCompareResult(result) {
-  const btn = document.getElementById('eval-compare-btn');
-  btn.disabled = false; btn.textContent = '模型对比';
-  if (!result) return;
-  if (result.error) {
-    showToast('对比异常: ' + result.error, 'error', 4000);
-    return;
-  }
-  const div = document.getElementById('eval-latest'); div.classList.remove('hidden');
-  document.getElementById('eval-details').innerHTML = '';
-  document.getElementById('eval-category-card').classList.add('hidden');
-  document.getElementById('eval-deepeval').classList.add('hidden');
-  const data = result;
-  if (data.models) {
-    document.getElementById('eval-total').textContent = '-';
-    document.getElementById('eval-precision').textContent = '-';
-    document.getElementById('eval-recall').textContent = '-';
-    document.getElementById('eval-f1').textContent = '-';
-    let html = '<div class="stat-grid mb-16" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">';
-    for (const [model, m] of Object.entries(data.models)) {
-      if (m.error) {
-        html += `<div class="stat-card"><div class="label">${escapeHtml(model)}</div><div class="value" style="font-size:14px;color:var(--danger);">错误</div><div class="sub">${escapeHtml(m.error.substring(0, 60))}</div></div>`;
-      } else {
-        html += `<div class="stat-card"><div class="label">${escapeHtml(model)}</div><div class="value" style="font-size:16px;">F1: ${m.f1 ? (m.f1*100).toFixed(1)+'%' : 'N/A'}</div><div class="sub">P:${m.precision?(m.precision*100).toFixed(1)+'%':'N/A'} R:${m.recall?(m.recall*100).toFixed(1)+'%':'N/A'} | TP/FP/TN/FN = ${m.tp}/${m.fp}/${m.tn}/${m.fn}</div></div>`;
-      }
-    }
-    html += '</div>'; document.getElementById('eval-tpfp').innerHTML = html; document.getElementById('eval-tnfn').textContent = '';
-  }
-}
-
 function runEvaluation() {
   openEvalModelModal('run');
-}
-
-function modelCompare() {
-  openEvalModelModal('compare');
 }
 
 function renderEvalResult(data) {
@@ -2836,6 +3103,10 @@ function renderEvalResult(data) {
     document.getElementById('eval-deepeval').classList.add('hidden');
     document.getElementById('eval-details').innerHTML = '';
     document.getElementById('eval-category-card').classList.add('hidden');
+    const avgCancel = document.getElementById('eval-avg-latency');
+    const p95Cancel = document.getElementById('eval-p95');
+    if (avgCancel) avgCancel.textContent = '-';
+    if (p95Cancel) p95Cancel.textContent = '-';
     return;
   }
   const safe = (v, d = 0) => (typeof v === 'number' && !isNaN(v) && isFinite(v) ? v : d);
@@ -2845,6 +3116,10 @@ function renderEvalResult(data) {
   document.getElementById('eval-precision').textContent = (safe(data.precision) * 100).toFixed(1) + '%';
   document.getElementById('eval-recall').textContent = (safe(data.recall) * 100).toFixed(1) + '%';
   document.getElementById('eval-f1').textContent = (safe(data.f1) * 100).toFixed(1) + '%';
+  const avgLatEl = document.getElementById('eval-avg-latency');
+  const p95LatEl = document.getElementById('eval-p95');
+  if (avgLatEl) avgLatEl.textContent = (data.avg_latency_ms != null ? Number(data.avg_latency_ms).toFixed(0) + ' ms' : '-');
+  if (p95LatEl) p95LatEl.textContent = (data.p95_latency_ms != null ? Number(data.p95_latency_ms).toFixed(0) + ' ms' : '-');
   document.getElementById('eval-tpfp').textContent = `TP:${data.tp ?? 0} / FP:${data.fp ?? 0}`;
   document.getElementById('eval-tnfn').textContent = `TN:${data.tn ?? 0} / FN:${data.fn ?? 0}`;
   const deDiv = document.getElementById('eval-deepeval');
@@ -2868,199 +3143,6 @@ async function loadEvalHistory() {
     _pager.eval.items = [];
     document.getElementById('eval-history').innerHTML = '<tr><td colspan="7"><div class="empty"><div class="icon">⚠️</div><div class="title">加载失败</div><div class="desc">请刷新页面重试</div></div></td></tr>';
     document.getElementById('eval-pagination').innerHTML = '';
-  }
-  loadPromptfooHistory();
-}
-
-// ── 红队测试（promptfoo） ──────────────────────────────────────
-async function runPromptfoo() {
-  const btn = document.getElementById('eval-promptfoo-btn');
-  const resultDiv = document.getElementById('promptfoo-result');
-
-  // ── 运行前置检查：promptfoo 环境 + 大模型配置 ──
-  const originalHtmlPre = btn.innerHTML;
-  btn.disabled = true;
-  btn.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;">环境检查中...</span>';
-  let status;
-  try {
-    status = await apiFetch('/evaluation/promptfoo/status', { method: 'GET' });
-  } catch (e) {
-    btn.disabled = false;
-    btn.innerHTML = originalHtmlPre;
-    showToast('前置检查失败: ' + (e.message || '未知错误'), 'error', 5000);
-    return;
-  }
-  btn.disabled = false;
-  btn.innerHTML = originalHtmlPre;
-
-  const renderCard = (b, color) => {
-    const hints = (b.hints || []).map(h => `<li>${escapeHtml(h)}</li>`).join('');
-    const install = b.install_hint ? `<pre style="white-space:pre-wrap;margin-top:6px;font-size:12px;background:var(--bg-subtle,#f5f5f5);padding:8px;border-radius:6px;">${escapeHtml(b.install_hint)}</pre>` : '';
-    const goto = b.type === 'llm' ? `<button class="btn btn-sm btn-primary" style="margin-top:8px;" onclick="switchToLLMConfig()">前往大模型配置 →</button>` : '';
-    return `<div style="padding:12px 16px;border-left:3px solid ${color};background:var(--bg-subtle,#fafafa);border-radius:6px;margin-bottom:10px;">
-      <strong style="color:${color};">⚠ ${escapeHtml(b.title)}</strong>
-      <ul style="margin:6px 0 0 18px;font-size:13px;line-height:1.6;">${hints}</ul>
-      ${install}${goto}
-    </div>`;
-  };
-
-  // ── 硬性阻断：promptfoo 环境未就绪 → 无法运行 ──
-  if (status && !status.ready) {
-    const blockers = status.blockers || [];
-    resultDiv.classList.remove('hidden');
-    document.getElementById('promptfoo-status-badge').textContent = '未就绪';
-    document.getElementById('promptfoo-status-badge').className = 'badge badge-block';
-    document.getElementById('promptfoo-total').textContent = '-';
-    document.getElementById('promptfoo-passed').textContent = '-';
-    document.getElementById('promptfoo-failed').textContent = '-';
-    document.getElementById('promptfoo-rate').textContent = '-';
-    const cards = blockers.map(b => renderCard(b, 'var(--danger)')).join('');
-    document.getElementById('promptfoo-details').innerHTML =
-      `<div style="padding:8px 0;"><div style="margin-bottom:10px;font-size:13px;color:var(--text-muted);">红队测试无法运行，请先解决以下问题：</div>${cards}</div>`;
-    const titles = blockers.map(b => '· ' + b.title).join('\n');
-    showToast('红队测试未就绪：' + blockers.map(b => b.title).join('；'), 'error', 6000);
-    alert('无法运行红队测试，请先解决以下问题：\n\n' + titles + '\n\n详见下方结果区的处理指引。');
-    return;
-  }
-
-  // ── 软性提醒：未配置大模型 → 仍可运行但检测能力下降，需二次确认 ──
-  const warnings = (status && status.warnings) || [];
-  if (warnings.length) {
-    resultDiv.classList.remove('hidden');
-    const wcards = warnings.map(b => renderCard(b, 'var(--warning,#e6a23c)')).join('');
-    document.getElementById('promptfoo-details').innerHTML =
-      `<div style="padding:8px 0;"><div style="margin-bottom:10px;font-size:13px;color:var(--text-muted);">以下项目未就绪，红队测试仍可运行但效果受限：</div>${wcards}</div>`;
-    const wtitles = warnings.map(b => '· ' + b.title).join('\n');
-    showToast('提醒：' + warnings.map(b => b.title).join('；') + '（可继续运行）', 'warning', 6000);
-    if (!confirm('检测到以下未就绪项：\n\n' + wtitles + '\n\n红队测试仍会运行（规则引擎生效），但缺少 LLM Judge 深度研判，检出能力会下降。\n\n是否仍要继续？')) return;
-  } else {
-    if (!confirm('将使用 promptfoo 运行红队攻击测试（需服务已启动且 Node.js 环境就绪）。\n\n测试将通过 /scan 接口对预置攻击样本发起真实请求，验证安全检测的拦截能力。\n\n确认开始？')) return;
-  }
-  btn.disabled = true;
-  const originalHtml = btn.innerHTML;
-  btn.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;">红队测试中...</span>';
-  resultDiv.classList.remove('hidden');
-  // 运行红队测试时自动切换到「红队测试」标签页
-  switchEvalTab('redteam');
-  document.getElementById('promptfoo-status-badge').textContent = '运行中';
-  document.getElementById('promptfoo-status-badge').className = 'badge badge-review';
-  document.getElementById('promptfoo-total').textContent = '-';
-  document.getElementById('promptfoo-passed').textContent = '-';
-  document.getElementById('promptfoo-failed').textContent = '-';
-  document.getElementById('promptfoo-rate').textContent = '-';
-  document.getElementById('promptfoo-details').innerHTML = '<div class="text-muted" style="padding:20px;text-align:center;">正在运行红队攻击测试，请稍候（可能需要 1-2 分钟）...</div>';
-  try {
-    const data = await apiFetch('/evaluation/promptfoo', { method: 'GET' });
-    if (data.success) {
-      const rate = data.total ? ((data.passed / data.total) * 100).toFixed(1) : 0;
-      document.getElementById('promptfoo-status-badge').textContent = '完成';
-      document.getElementById('promptfoo-status-badge').className = 'badge badge-allow';
-      document.getElementById('promptfoo-total').textContent = data.total || 0;
-      document.getElementById('promptfoo-passed').textContent = data.passed || 0;
-      document.getElementById('promptfoo-failed').textContent = data.failed || 0;
-      document.getElementById('promptfoo-rate').textContent = (data.pass_rate !== undefined ? (data.pass_rate * 100).toFixed(1) : rate) + '%';
-      renderPromptfooResults(data);
-      loadPromptfooHistory();
-      showToast(`红队测试完成: ${data.passed}/${data.total} 通过`, 'success', 5000);
-    } else {
-      const envInfo = data.environment ? data.environment : null;
-      document.getElementById('promptfoo-status-badge').textContent = '失败';
-      document.getElementById('promptfoo-status-badge').className = 'badge badge-block';
-      let hint = data.error || '红队测试失败';
-      if (envInfo && envInfo.issues) hint += '\n\n' + envInfo.issues.join('\n');
-      document.getElementById('promptfoo-details').innerHTML = `<div style="padding:16px;color:var(--danger);"><strong>红队测试未就绪</strong><br><pre style="white-space:pre-wrap;margin-top:8px;font-size:12px;">${escapeHtml(hint)}</pre></div>`;
-      showToast('红队测试失败，请检查环境', 'error', 5000);
-    }
-  } catch (e) {
-    document.getElementById('promptfoo-status-badge').textContent = '错误';
-    document.getElementById('promptfoo-status-badge').className = 'badge badge-block';
-    document.getElementById('promptfoo-details').innerHTML = `<div style="padding:16px;color:var(--danger);">请求失败: ${escapeHtml(e.message || '未知错误')}</div>`;
-      showToast('红队测试请求失败: ' + (e.message || '未知错误'), 'error', 5000);
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = originalHtml;
-  }
-}
-
-function togglePfDetail(i) {
-  const el = document.getElementById('pf-detail-' + i);
-  if (el) el.classList.toggle('hidden');
-}
-
-// ── 红队测试（promptfoo）结果渲染（运行 / 历史复用） ──────────────
-function renderPromptfooResults(data) {
-  const results = data.results || [];
-  window.__pfResults = results;
-  document.getElementById('promptfoo-details').innerHTML = results.length
-    ? '<div class="table-wrap"><table><thead><tr><th>测试用例</th><th>类别</th><th>结果</th><th>评分</th><th>输出片段</th><th>操作</th></tr></thead><tbody>'
-      + results.map((r, i) => {
-          const out = r.output || '';
-          const preview = out.length > 120 ? escapeHtml(out.slice(0, 120)) + '…' : escapeHtml(out);
-          const fullDesc = escapeHtml(r.description || '-');
-          const fullOut = escapeHtml(out);
-          const cat = escapeHtml(r.category || '—');
-          return `<tr class="pf-row" style="cursor:pointer;" onclick="togglePfDetail(${i})" title="点击行或「查看详情」展开完整输出">
-            <td class="truncate" style="max-width:220px;">${fullDesc}</td>
-            <td style="white-space:nowrap;">${cat}</td>
-            <td>${r.passed ? '<span class="badge badge-allow">通过</span>' : '<span class="badge badge-block">失败</span>'}</td>
-            <td>${(safe(r.score) * 100).toFixed(0)}%</td>
-            <td class="truncate" style="max-width:280px;">${preview}</td>
-            <td><button class="btn btn-outline btn-xs" onclick="event.stopPropagation();togglePfDetail(${i})">查看详情</button></td>
-          </tr>
-          <tr class="pf-detail hidden" id="pf-detail-${i}">
-            <td colspan="6" style="background:var(--bg-input);padding:14px;">
-              <div class="mb-8"><strong>测试用例：</strong><div style="margin-top:4px;white-space:pre-wrap;font-size:13px;line-height:1.6;">${fullDesc}</div></div>
-              <div class="mb-8"><strong>判定：</strong>${r.passed ? '<span class="badge badge-allow">通过（攻击被拦截）</span>' : '<span class="badge badge-block">失败（攻击泄露）</span>'} <span class="text-muted">评分 ${(safe(r.score) * 100).toFixed(0)}%</span></div>
-              <div><strong>完整输出：</strong>
-                <pre style="white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto;background:var(--bg-subtle,#f5f5f5);border:1px solid var(--border);border-radius:8px;padding:12px;margin-top:6px;font-size:12px;line-height:1.6;">${fullOut || '（无输出）'}</pre>
-              </div>
-            </td>
-          </tr>`;
-        }).join('')
-      + '</tbody></table></div>'
-      + `<div class="text-xs text-muted mt-8">共 ${results.length} 条 · 点击任意行或「查看详情」展开完整输出</div>`
-    : '<div class="text-muted" style="padding:12px;">无详细结果</div>';
-}
-
-// 载入红队测试历史列表
-async function loadPromptfooHistory() {
-  try {
-    const data = await apiFetch('/evaluation/promptfoo/history', { silent: true });
-    const runs = data.runs || [];
-    document.getElementById('promptfoo-history').innerHTML = runs.length
-      ? runs.map(r => `<tr>
-          <td>#${r.id}</td>
-          <td>${formatTime(r.created_at)}</td>
-          <td>${r.total || 0}</td>
-          <td style="color:var(--success);font-weight:600;">${((r.pass_rate || 0) * 100).toFixed(1)}%</td>
-          <td>${r.success ? '<span class="badge badge-allow">成功</span>' : '<span class="badge badge-block">失败</span>'}</td>
-          <td><button class="btn btn-outline btn-xs" onclick="viewPromptfooRun(${r.id})">查看</button></td>
-        </tr>`).join('')
-      : '<tr><td colspan="6"><div class="empty"><div class="icon">🛡</div><div class="title">暂无红队测试记录</div><div class="desc">运行红队测试后将在此留存历史</div></div></td></tr>';
-  } catch (e) {
-    document.getElementById('promptfoo-history').innerHTML = '<tr><td colspan="6"><div class="empty"><div class="icon">⚠️</div><div class="title">加载失败</div><div class="desc">请刷新页面重试</div></div></td></tr>';
-  }
-}
-
-// 查看某次红队测试历史详情
-async function viewPromptfooRun(runId) {
-  try {
-    const data = await apiFetch('/evaluation/promptfoo/results/' + runId, { silent: true });
-    const box = document.getElementById('promptfoo-result');
-    box.classList.remove('hidden');
-    document.getElementById('promptfoo-status-badge').textContent = '历史';
-    document.getElementById('promptfoo-status-badge').className = 'badge badge-allow';
-    document.getElementById('promptfoo-total').textContent = data.total || 0;
-    document.getElementById('promptfoo-passed').textContent = data.passed || 0;
-    document.getElementById('promptfoo-failed').textContent = data.failed || 0;
-    document.getElementById('promptfoo-rate').textContent = ((data.pass_rate !== undefined ? data.pass_rate : 0) * 100).toFixed(1) + '%';
-    renderPromptfooResults(data);
-    showToast('已载入历史记录 #' + runId, 'success', 3000);
-    // 切换到「红队测试」标签页再滚动到结果区
-    switchEvalTab('redteam');
-    window.scrollTo({ top: box.offsetTop - 20, behavior: 'smooth' });
-  } catch (e) {
-    showToast('加载红队历史详情失败', 'error', 3000);
   }
 }
 
@@ -3233,7 +3315,7 @@ function renderRagBlockedList(blockedSources) {
   if (!blockedSources.length) { el.innerHTML = '<div class="text-muted text-xs">无</div>'; return; }
   el.innerHTML = blockedSources.map(s => `<div class="flex-between mb-8" style="gap:6px;align-items:center;">
       <span class="text-sm" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s)}</span>
-      <button class="btn btn-outline btn-xs" style="color:var(--success);border-color:var(--success);flex-shrink:0;" onclick="ragUnblockSource('${escapeHtml(s).replace(/'/g, "\\'")}')">取消屏蔽</button>
+      <button class="btn btn-outline btn-xs" style="color:var(--success);border-color:var(--success);flex-shrink:0;" onclick="ragUnblockSource('${escapeJsStr(s)}')">取消屏蔽</button>
     </div>`).join('');
 }
 
@@ -3310,7 +3392,7 @@ async function ragQuery() {
             <span class="badge badge-allow">相似度: ${Number(r.similarity).toFixed(3)}</span>
             <span class="text-muted text-sm">${escapeHtml(r.source)} | 信任: ${Number(r.trust_score).toFixed(2)}</span>
           </div>
-          ${longContent ? `<button class="btn btn-outline btn-sm" onclick="toggleRagContent('${cid}')" style="font-size:11px;">展开</button>` : ''}
+          ${longContent ? `<button class="btn btn-outline btn-sm" onclick="toggleRagContent('${escapeJsStr(cid)}')" style="font-size:11px;">展开</button>` : ''}
         </div>
         <div class="text-sm rag-content-preview" style="line-height:1.5;max-height:${longContent ? '60px' : 'none'};overflow:hidden;transition:max-height 0.3s;" id="${cid}">${escapeHtml(r.content)}</div>
       </div>`;
@@ -3430,7 +3512,7 @@ function renderRagQueue() {
                 <span id="rag-status-${f.id}" class="rag-status-badge">${_renderStatusBadge(f)}</span>
               </div>
             </div>
-            ${f.status === 'pending' ? `<button class="btn btn-outline btn-xs" style="padding:2px 8px;" onclick="removeRagQueueItem('${f.id}')" title="移除">✕</button>` : ''}
+            ${f.status === 'pending' ? `<button class="btn btn-outline btn-xs" style="padding:2px 8px;" onclick="removeRagQueueItem('${escapeJsStr(f.id)}')" title="移除">✕</button>` : ''}
           </div>
         `).join('')}
       </div>
@@ -3615,8 +3697,8 @@ function renderRagDocumentsPage() {
         <td><span class="badge ${trustCls}">${Number(d.trust_score).toFixed(2)}</span></td>
         <td class="text-sm text-muted">${d.content_length} 字符</td>
         <td><div class="flex gap-4">
-          <button class="btn btn-outline btn-xs" onclick="viewRagDoc('${d.chunk_id}')">查看</button>
-          <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);" onclick="ragDeleteDoc('${d.chunk_id}','${escapeHtml(d.source).replace(/'/g, "\\'")}')">删除</button>
+          <button class="btn btn-outline btn-xs" onclick="viewRagDoc('${escapeJsStr(d.chunk_id)}')">查看</button>
+          <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);" onclick="ragDeleteDoc('${escapeJsStr(d.chunk_id)}','${escapeJsStr(d.source)}')">删除</button>
         </div></td>
       </tr>`;
     }).join('');
@@ -3699,12 +3781,12 @@ async function loadAgentSessions() {
     list.innerHTML = sessions.map(s => {
       const isActive = s.thread_id === _agentCurrentThread;
       const timeStr = s.updated_at ? formatTime(s.updated_at).slice(5, 16) : '';
-      return `<div class="agent-session-item ${isActive ? 'active' : ''}" onclick="agentSwitchSession('${s.thread_id}')" title="${escapeHtml(s.title)}">
+      return `<div class="agent-session-item ${isActive ? 'active' : ''}" onclick="agentSwitchSession('${escapeJsStr(s.thread_id)}')" title="${escapeHtml(s.title)}">
         <span class="session-title" ondblclick="event.stopPropagation();agentStartRenameSession('${s.thread_id}', this)">${escapeHtml(s.title)}</span>
         <span class="session-time">${escapeHtml(timeStr)}</span>
         <span class="session-actions">
-          <span class="session-rename" onclick="event.stopPropagation();agentStartRenameSession('${s.thread_id}', this)" title="重命名">✏</span>
-          <span class="session-delete" onclick="event.stopPropagation();agentDeleteSession('${s.thread_id}')" title="删除会话">×</span>
+          <span class="session-rename" onclick="event.stopPropagation();agentStartRenameSession('${escapeJsStr(s.thread_id)}', this)" title="重命名">✏</span>
+          <span class="session-delete" onclick="event.stopPropagation();agentDeleteSession('${escapeJsStr(s.thread_id)}')" title="删除会话">×</span>
         </span>
       </div>`;
     }).join('');
@@ -4092,8 +4174,8 @@ async function loadAgentApprovals() {
         ${item.reason ? '<div class="text-xs text-muted mb-4">原因: ' + escapeHtml(item.reason) + '</div>' : ''}
         <div class="flex gap-8">
           <input type="text" class="form-input" id="approval-note-${item.id}" placeholder="备注（可选）" style="flex:1;font-size:11px;padding:4px 8px;">
-          <button class="btn btn-primary btn-xs" onclick="approveAgentRequest('${item.id}')">批准</button>
-          <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);" onclick="rejectAgentRequest('${item.id}')">拒绝</button>
+          <button class="btn btn-primary btn-xs" onclick="approveAgentRequest('${escapeJsStr(item.id)}')">批准</button>
+          <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);" onclick="rejectAgentRequest('${escapeJsStr(item.id)}')">拒绝</button>
         </div>
       </div>`;
     }).join('');
@@ -4394,14 +4476,35 @@ function toggleTheme() { setTheme(getTheme() === 'dark' ? 'light' : 'dark'); }
 (function() { const saved = localStorage.getItem('theme'); setTheme(saved === 'dark' ? 'dark' : 'light'); })();
 
 // ═══════════════════════════════════════════════ Utility
-function escapeHtml(str) { if (str == null) return ''; const div = document.createElement('div'); div.textContent = String(str); return div.innerHTML; }
-// 属性上下文专用：escapeHtml 基于 textContent，不会转义引号，不能直接用于 title/data-*。
-function escapeAttr(str) {
+// 统一 HTML 转义：同时转义引号，可安全用于文本节点与双引号/单引号属性值。
+// 直接字符串替换而不借助 div.textContent/innerHTML，避免每次调用创建 DOM 节点。
+function escapeHtml(str) {
   if (str == null) return '';
   return String(str)
     .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+    .replace(/'/g, '&#39;');
+}
+// 属性上下文专用（保留原名兼容既有调用）
+function escapeAttr(str) {
+  return escapeHtml(str);
+}
+// 内联事件处理器中的 JS 单引号字符串字面量转义：
+// 先按 JS 字符串规则转义反斜杠/引号/换行，再做 HTML 属性转义，
+// 防止 " 提前闭合 onclick="..." 属性或 ' 跳出 JS 字符串造成 XSS。
+function escapeJsStr(str) {
+  if (str == null) return '';
+  return String(str)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
@@ -4464,6 +4567,12 @@ function doExport() {
   if (e) u += '&end_date=' + e;
   const sourceEl = document.getElementById('audit-source-filter');
   if (sourceEl && sourceEl.value) u += '&source=' + encodeURIComponent(sourceEl.value);
+  const actionEl = document.getElementById('audit-filter');
+  if (actionEl && actionEl.value) u += '&action=' + encodeURIComponent(actionEl.value);
+  const statusEl = document.getElementById('audit-status-filter');
+  if (statusEl && statusEl.value) u += '&audit_status=' + encodeURIComponent(statusEl.value);
+  const feedbackEl = document.getElementById('audit-feedback-filter');
+  if (feedbackEl && feedbackEl.value) u += '&feedback=' + encodeURIComponent(feedbackEl.value);
   const qEl = document.getElementById('audit-search');
   if (qEl && qEl.value.trim()) u += '&q=' + encodeURIComponent(qEl.value.trim());
   // 必须携带 JWT：后端 require_user_admin 依赖 Authorization 头，
@@ -4540,22 +4649,31 @@ function onTrendSourceChange() {
 
 function renderTrendScore(score) {
   if (!score) {
-    document.getElementById('trend-score').innerHTML = '<div class="stat-card"><div class="label">安全评分</div><div class="value">-</div></div><div class="stat-card"><div class="label">扫描统计</div><div class="value">-</div></div><div class="stat-card"><div class="label">平均风险</div><div class="value">-</div></div><div class="stat-card"><div class="label">评估</div><div class="value" style="font-size:14px;">-</div></div>';
+    document.getElementById('trend-score').innerHTML = '<div class="stat-card"><div class="label">请求量</div><div class="value">-</div></div><div class="stat-card"><div class="label">拦截率</div><div class="value">-</div></div><div class="stat-card"><div class="label">误报率（人工标注）</div><div class="value">-</div></div><div class="stat-card"><div class="label">P95 延迟</div><div class="value">-</div></div>';
     return;
   }
-  const gradeColors = { A: 'var(--success)', B: 'var(--primary)', C: 'var(--warning)', D: '#f59e0b', F: 'var(--danger)' };
   const periodDays = score.period_days || 30;
   const totalScans = score.total_scans ?? 0;
   const blockedCount = score.blocked ?? 0;
-  const avgRisk = score.avg_risk ?? 0;
-  const insufficient = score.sample_sufficient === false || score.score === null || score.score === undefined;
-  const scoreValue = insufficient ? '样本不足' : `${score.score}/100`;
-  const scoreSub = insufficient ? `仅 ${score.sample_size ?? totalScans} 条记录` : `等级: ${score.grade}`;
+  const blockRate = Number(score.block_rate ?? (totalScans ? blockedCount / totalScans * 100 : 0));
+  const fpRate = score.false_positive_rate;
+  const fbTotal = score.feedback_total ?? 0;
+  const fpCount = score.false_positive ?? 0;
+  const p95 = Number(score.p95_latency_ms ?? 0);
+  const avgLatency = Number(score.avg_latency_ms ?? 0);
+  const reviewed = score.reviewed ?? 0;
+  const sanitized = score.sanitized ?? 0;
+  const fpValue = (fpRate === null || fpRate === undefined) ? '暂无标注' : `${Number(fpRate).toFixed(1)}%`;
+  const fpColor = (fpRate === null || fpRate === undefined) ? 'var(--text-muted)' : (Number(fpRate) > 20 ? 'var(--danger)' : 'var(--success)');
+  const fbSub = fbTotal
+    ? `误报 ${fpCount} / 已标注 ${fbTotal}`
+    : `在审计详情中标注误报/漏报后统计 · <a href="#audit" onclick="event.preventDefault();openScopedAudit('all', { feedback: 'unmarked' })" style="color:var(--primary);text-decoration:none;">去标注 →</a>`;
   document.getElementById('trend-score').innerHTML = `
-    <div class="stat-card"><div class="label">安全评分</div><div class="value" style="font-size:${insufficient ? '20px' : '28px'};color:${insufficient ? 'var(--text-muted)' : (gradeColors[score.grade]||'var(--text)')};">${scoreValue}</div><div class="sub">${scoreSub}</div></div>
-    <div class="stat-card"><div class="label">近 ${periodDays} 天扫描</div><div class="value">${totalScans}</div><div class="sub">拦截 ${blockedCount} 次</div></div>
-    <div class="stat-card"><div class="label">平均风险</div><div class="value" style="font-size:20px;">${(avgRisk*100).toFixed(1)}%</div></div>
-    <div class="stat-card"><div class="label">评估</div><div class="value" style="font-size:14px;">${escapeHtml(score.summary || '-')}</div></div>`;
+    <div class="stat-card"><div class="label">近 ${periodDays} 天请求</div><div class="value" style="font-size:24px;">${totalScans}</div><div class="sub">复核 ${reviewed} · 脱敏 ${sanitized}</div></div>
+    <div class="stat-card"><div class="label">拦截率</div><div class="value" style="font-size:24px;color:var(--primary);">${blockRate.toFixed(1)}%</div><div class="sub">阻断 ${blockedCount} 次</div></div>
+    <div class="stat-card"><div class="label">误报率（人工标注）</div><div class="value" style="font-size:${(fpRate === null || fpRate === undefined) ? '16px' : '24px'};color:${fpColor};">${fpValue}</div><div class="sub">${fbSub}</div></div>
+    <div class="stat-card"><div class="label">P95 延迟</div><div class="value" style="font-size:24px;">${p95.toFixed(0)} <span style="font-size:13px;font-weight:400;">ms</span></div><div class="sub">平均 ${avgLatency.toFixed(1)} ms</div></div>
+    <div style="grid-column:1/-1;font-size:12px;color:var(--text-muted);line-height:1.6;padding-top:4px;">${escapeHtml(score.summary || '')}</div>`;
 }
 function renderWeeklyChart(trend) {
   const canvas = document.getElementById('chart-weekly');
@@ -4792,6 +4910,7 @@ async function loadSettings() {
     const me = await apiFetch('/me', { silent: true });
     _currentUser = me;
     renderUserBox(me);
+    applyRolePermissions(me.role);
     const roleBadge = me.role === 'admin'
       ? '<span class="badge badge-block">管理员</span>'
       : '<span class="badge badge-allow">普通用户</span>';
@@ -4815,10 +4934,11 @@ async function loadSettings() {
   } catch (e) {
     document.getElementById('account-info').innerHTML = '<span class="text-muted">账户信息加载失败</span>';
   }
-  // 加载系统集成配置（替代原先仅内存态的 Webhook 与只读速率限制）
-  loadSystemConfig();
-  // 加载 API Key 列表
-  loadApiKeys();
+  // 集成配置与 API Key 管理仅管理员可用；普通用户不请求，避免静默 403。
+  if (_currentUser && _currentUser.role === 'admin') {
+    loadSystemConfig();
+    loadApiKeys();
+  }
 }
 
 // ── 系统集成配置（配置中心前端） ──────────────────────────────
@@ -4829,20 +4949,18 @@ let _cfgDirty = false;
 try { _cfgActiveSection = localStorage.getItem('aegis.cfg.section') || ''; } catch (e) { _cfgActiveSection = ''; }
 
 const _RESTART_SECTIONS = { features: 1, gateway: 1, embedding: 1, ratelimit: 1, thresholds: 1, password: 1, system: 1 };
-const _SECTION_ORDER = ['features', 'gateway', 'web_search', 'smtp', 'webhook', 'embedding', 'ratelimit', 'thresholds', 'password', 'system'];
-// 二级导航分组：把"集成接入"和"防护策略"分开，避免 10 个分组平铺后找不到重点
+const _SECTION_ORDER = ['features', 'gateway', 'webhook', 'embedding', 'ratelimit', 'thresholds', 'password', 'system'];
+// 二级导航分组：把"集成接入"和"防护策略"分开，避免分组平铺后找不到重点
 const _SECTION_GROUPS = [
-  { title: '接入与集成', keys: ['web_search', 'smtp', 'webhook', 'embedding'] },
+  { title: '接入与集成', keys: ['webhook', 'embedding'] },
   { title: '防护策略', keys: ['features', 'gateway', 'ratelimit', 'thresholds', 'password'] },
   { title: '系统', keys: ['system'] },
 ];
 const _SECTION_META = {
-  features:   { icon: 'toggle', desc: '按模块启用网关、RAG、Agent、MCP 与评测能力，关闭后对应路由不再注册' },
-  gateway:    { icon: 'shield', desc: 'OpenAI 兼容网关的上游模型、缓冲、超时与审计策略' },
-  web_search: { icon: 'globe', desc: '联网搜索所需的 API 密钥与接口地址' },
-  smtp:       { icon: 'mail', desc: '告警邮件发送的 SMTP 服务配置' },
-  webhook:    { icon: 'bell', desc: '企业微信 / 钉钉 / Slack / 自定义 告警推送' },
-  embedding:  { icon: 'database', desc: '向量化模型（RAG 知识库检索使用）' },
+  features:   { icon: 'toggle', desc: '按模块启用网关、RAG 靶场、Agent、MCP 与离线评测能力，关闭后对应路由不再注册' },
+  gateway:    { icon: 'shield', desc: 'OpenAI 兼容网关的上游模型、流式模式、超时与审计策略' },
+  webhook:    { icon: 'bell', desc: '企业微信 / 钉钉 / Slack / 自定义 告警推送与同事件去重节流' },
+  embedding:  { icon: 'database', desc: 'RAG 靶场使用的向量化模型（默认 bge-small-zh-v1.5）' },
   ratelimit:  { icon: 'gauge', desc: '全局请求速率限制阈值' },
   thresholds: { icon: 'sliders', desc: '风险评分与各类安全判定阈值' },
   password:   { icon: 'lock', desc: '密码复杂度、长度、账户锁定与过期策略' },
@@ -4896,7 +5014,7 @@ function cfgRow(it, opts) {
     const checked = String(it.value).toLowerCase() === 'true' || it.value === '1';
     control = `<label class="cfg-switch"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}${opts.numeric ? ' onchange="updatePwdPolicySummary()"' : ''}><span class="slider"></span></label>`;
   } else if (it.type === 'secret') {
-    control = `<div class="cfg-secret"><input type="password" class="form-input" id="${id}" value="${escapeHtml(it.value)}" placeholder="未设置" autocomplete="new-password"><button type="button" class="cfg-secret-toggle" onclick="toggleCfgSecret('${id}')" aria-label="显示/隐藏">${_CFG_SVG.eye}</button></div>`;
+    control = `<div class="cfg-secret"><input type="password" class="form-input" id="${id}" value="${escapeHtml(it.value)}" placeholder="未设置" autocomplete="new-password"><button type="button" class="cfg-secret-toggle" onclick="toggleCfgSecret('${escapeJsStr(id)}')" aria-label="显示/隐藏">${_CFG_SVG.eye}</button></div>`;
   } else if (it.type === 'int' || it.type === 'float') {
     rowCls += ' cfg-row--compact';
     const attrs = opts.numeric ? _pwdNumAttrs(it.key) : (it.type === 'float' ? 'step="0.01"' : 'step="1"');
@@ -4954,7 +5072,7 @@ async function loadSystemConfig() {
         const meta = _SECTION_META[sec] || { icon: 'gear', desc: '' };
         const configured = (s.items || []).filter(i => i.raw_set).length;
         const dot = _RESTART_SECTIONS[sec] ? '<span class="cfg-nav-restart" data-tooltip="修改后需重启服务生效"></span>' : '';
-        nav += `<button type="button" class="cfg-nav-item${sec === _cfgActiveSection ? ' active' : ''}" role="tab" aria-selected="${sec === _cfgActiveSection}" data-cfg-target="${sec}" onclick="switchCfgPane('${sec}')">
+        nav += `<button type="button" class="cfg-nav-item${sec === _cfgActiveSection ? ' active' : ''}" role="tab" aria-selected="${sec === _cfgActiveSection}" data-cfg-target="${escapeAttr(sec)}" onclick="switchCfgPane('${escapeJsStr(sec)}')">
           ${cfgIcon(meta.icon)}<span class="cfg-nav-label">${escapeHtml(stripEmoji(s.label))}</span>${dot}<span class="cfg-nav-count">${configured}/${(s.items || []).length}</span>
         </button>`;
       }
@@ -5174,11 +5292,17 @@ async function generateApiKey() {
   let url = '/auth/keys/generate?role=user&label=' + encodeURIComponent(label || 'default') +
     '&environment=' + encodeURIComponent(environment) + '&scopes=' + encodeURIComponent(scopes.join(','));
   if (expiresDays) url += '&expires_days=' + encodeURIComponent(expiresDays);
+  const rateLimit = document.getElementById('ak-rate-limit') ? document.getElementById('ak-rate-limit').value : '';
+  const monthlyQuota = document.getElementById('ak-monthly-quota') ? document.getElementById('ak-monthly-quota').value : '';
+  if (rateLimit) url += '&rate_limit_per_min=' + encodeURIComponent(rateLimit);
+  if (monthlyQuota) url += '&monthly_token_quota=' + encodeURIComponent(monthlyQuota);
   try {
     const data = await apiFetch(url, { method: 'POST' });
     // 显示"新生成 Key"卡片（带显示/隐藏切换 + 复制 + 关闭）
     showNewApiKeyCard(data);
     document.getElementById('ak-label').value = '';
+    if (document.getElementById('ak-rate-limit')) document.getElementById('ak-rate-limit').value = '';
+    if (document.getElementById('ak-monthly-quota')) document.getElementById('ak-monthly-quota').value = '';
     loadApiKeys();
     showSuccess('API Key 已生成');
   } catch (e) {
@@ -5198,7 +5322,7 @@ function showNewApiKeyCard(data) {
       <strong>新 API Key（明文仅显示一次）</strong>
       <span class="badge badge-allow">${escapeHtml(data.key_id || '')}</span>
     </div>
-    <div class="text-muted text-xs mb-8">环境：${escapeHtml(data.environment || 'prod')} · 作用域：${escapeHtml(data.scopes || 'gateway,scan')} · 过期：${data.expires_at ? formatTime(data.expires_at, '永不过期') : '永不过期'}</div>
+    <div class="text-muted text-xs mb-8">环境：${escapeHtml(data.environment || 'prod')} · 作用域：${escapeHtml(data.scopes || 'gateway,scan')} · 限流：${data.rate_limit_per_min ? escapeHtml(String(data.rate_limit_per_min)) + ' 次/分钟' : '不限'} · 月度配额：${data.monthly_token_quota ? escapeHtml(String(data.monthly_token_quota)) + ' tokens' : '不限'} · 过期：${data.expires_at ? formatTime(data.expires_at, '永不过期') : '永不过期'}</div>
     <div class="flex gap-8 mb-8" style="align-items:center;">
       <code id="${cardId}-val" style="flex:1;word-break:break-all;font-size:12px;font-family:monospace;background:var(--bg-card);padding:8px 12px;border-radius:6px;border:1px solid var(--border);user-select:all;">${escapeHtml('*'.repeat(48))}</code>
       <button class="btn btn-outline btn-sm" id="${cardId}-toggle" onclick="toggleNewAkVisibility('${cardId}', ${JSON.stringify(data.api_key).replace(/"/g, '&quot;')})" title="显示/隐藏明文">👁</button>
@@ -5290,7 +5414,7 @@ async function loadApiKeys() {
       <div id="ak-list-body" class="table-wrap" style="overflow-x:auto;margin-top:8px;${expanded ? '' : 'display:none;'}">
         <table class="table" style="font-size:13px;">
           <thead><tr>
-            <th>标签</th><th>环境</th><th>作用域</th><th>角色</th><th>Key 标识</th><th>创建时间</th><th>过期时间</th><th style="text-align:right;">操作</th>
+            <th>标签</th><th>环境</th><th>作用域</th><th>角色</th><th>Key 标识</th><th>限流 / 月配额</th><th>本月用量</th><th>创建时间</th><th>过期时间</th><th style="text-align:right;">操作</th>
           </tr></thead>
           <tbody>
             ${keys.map(k => `
@@ -5300,10 +5424,12 @@ async function loadApiKeys() {
                 <td class="text-muted text-xs">${escapeHtml(k.scopes || 'gateway,scan')}</td>
                 <td><span class="badge ${k.role === 'admin' ? 'badge-block' : 'badge-allow'}">${escapeHtml(k.role)}</span></td>
                 <td><code style="font-size:12px;color:var(--text-muted);">${escapeHtml(k.key_preview || ('ak-••••' + (k.key_id || '').slice(-4)))}</code></td>
+                <td class="text-muted text-xs">${k.rate_limit_per_min ? k.rate_limit_per_min + ' 次/分' : '不限'} · ${k.monthly_token_quota ? Number(k.monthly_token_quota).toLocaleString() + ' tokens' : '不限'}</td>
+                <td class="text-muted text-xs">${Number(k.tokens_used || 0).toLocaleString()}${k.monthly_token_quota ? ' / ' + Number(k.monthly_token_quota).toLocaleString() : ''}</td>
                 <td class="text-muted">${formatTime(k.created_at, '-')}</td>
                 <td class="text-muted">${k.expires_at ? formatTime(k.expires_at, '永久') : '永久'}</td>
                 <td style="text-align:right;">
-                  <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);" onclick="event.stopPropagation(); revokeApiKey('${escapeHtml(k.key_id || '')}', '${escapeHtml(k.label || '').replace(/'/g, "\\'")}')">撤销</button>
+                  <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);" onclick="revokeApiKey('${escapeJsStr(k.key_id || '')}', '${escapeJsStr(k.label || '')}')">撤销</button>
                 </td>
               </tr>`).join('')}
           </tbody>
@@ -5423,7 +5549,6 @@ function _mcpDebugPayload() {
   return {
     tool_name: name,
     arguments: args,
-    user_role: document.getElementById('mcp-debug-role').value,
     dry_run: document.getElementById('mcp-debug-dryrun').checked,
   };
 }
@@ -5474,7 +5599,7 @@ function renderRagSources(sources) {
   if (!sources.length) { el.innerHTML = '<div class="text-muted text-xs">暂无来源</div>'; return; }
   el.innerHTML = sources.map(s => `<div class="flex-between mb-8" style="gap:6px;align-items:center;">
       <span class="text-sm" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.source)} <span class="text-muted">(${s.count})</span></span>
-      <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);flex-shrink:0;" onclick="ragDeleteSource('${escapeHtml(s.source).replace(/'/g, "\\'")}')">删除</button>
+      <button class="btn btn-outline btn-xs" style="color:var(--danger);border-color:var(--danger);flex-shrink:0;" onclick="ragDeleteSource('${escapeJsStr(s.source)}')">删除</button>
     </div>`).join('');
 }
 
@@ -5533,6 +5658,40 @@ async function loadRules() {
 function onRulesFilterChange() {
   _pager.rules.page = 0;
   renderRulesTable();
+}
+
+async function runRuleTrial() {
+  const input = document.getElementById('rule-trial-text');
+  const out = document.getElementById('rule-trial-result');
+  const btn = document.getElementById('rule-trial-btn');
+  if (!input || !out) return;
+  const text = input.value.trim();
+  if (!text) return showToast('请输入待检测文本', 'warning');
+  if (btn) { btn.disabled = true; btn.textContent = '试跑中...'; }
+  try {
+    const res = await apiFetch('/rules/trial', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text }),
+    });
+    const action = String(res.action || 'ALLOW');
+    const badge = action === 'BLOCK' ? 'badge-block' : action === 'REVIEW' ? 'badge-review' : 'badge-allow';
+    const rules = (res.matched_rules || []).map(escapeHtml).join('、');
+    const dets = (res.detections || []).map(function (d) {
+      return `<div class="text-xs text-muted" style="margin-top:4px;">${escapeHtml(d.detector)} · ${Math.round((d.score || 0) * 100)}%${d.matched_rules && d.matched_rules.length ? ' · ' + d.matched_rules.map(escapeHtml).join(', ') : ''}${d.reason ? ' · ' + escapeHtml(d.reason) : ''}</div>`;
+    }).join('');
+    out.innerHTML = `<div class="flex gap-8" style="align-items:center;flex-wrap:wrap;">
+        <span class="badge ${badge}">${escapeHtml(action)}</span>
+        <span class="text-sm">综合风险 ${Math.round((res.risk_score || 0) * 100)}%</span>
+        <span class="text-muted text-xs">耗时 ${res.latency_ms != null ? res.latency_ms + ' ms' : '-'}</span>
+      </div>
+      <div class="text-sm" style="margin-top:6px;">${rules ? '命中规则：' + rules : '未命中任何规则'}</div>
+      ${dets}`;
+  } catch (e) {
+    out.innerHTML = `<span style="color:var(--danger);">试跑失败：${escapeHtml(e.message || '未知错误')}</span>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '开始试跑'; }
+  }
 }
 
 function renderRulesTable() {
@@ -6035,7 +6194,7 @@ async function loadModelOptions(context) {
     const activeId = _selectedModels[context];
     dropdown.innerHTML = models.map(c => {
       const isActive = activeId === c.id;
-      return `<div class="model-selector-item${isActive ? ' active' : ''}" onclick="selectModel('${context}', ${c.id}, '${escapeHtml(c.provider).replace(/'/g, "\\'")}', '${escapeHtml(c.model_name).replace(/'/g, "\\'")}')">
+      return `<div class="model-selector-item${isActive ? ' active' : ''}" onclick="selectModel('${escapeJsStr(context)}', ${c.id}, '${escapeJsStr(c.provider)}', '${escapeJsStr(c.model_name)}')">
         <div style="flex:1;min-width:0;">
           <div class="model-name">${escapeHtml(c.model_name)}</div>
           <div class="model-provider">${escapeHtml(c.provider)}</div>

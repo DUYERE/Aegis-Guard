@@ -41,7 +41,7 @@ def rag_ingest(
 
 
 @router.post("/upload/batch")
-async def rag_upload_batch(
+def rag_upload_batch(
     req: Request,
     files: list[UploadFile] = File(...),
     mode: str = Query("prod", description="知识库模式：prod 生产 / test 测试"),
@@ -49,6 +49,9 @@ async def rag_upload_batch(
 ):
     """批量上传文件并解析入库。
     返回每个文件的处理结果（成功/失败分别记录），单个文件失败不影响其他文件。
+
+    注意：使用同步 def（FastAPI 会放入线程池执行），避免 PDF 解析与 embedding
+    等 CPU/IO 阻塞操作卡住主事件循环；读取时按上限 +1 截断，避免超大文件一次性读满内存。
     """
     retriever = _retriever_for(mode)
     if not _check_rate_limit(req, user_id=f"rag_upload_{current_user.id}"):
@@ -67,10 +70,16 @@ async def rag_upload_batch(
         ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
         item = {"filename": filename, "format": ext, "success": False}
         try:
-            raw = await file.read()
-            # 单文件大小校验
+            # 最多读 上限+1 字节：超过上限即可判定过大，无需把超大文件完整读进内存
+            try:
+                file.file.seek(0)
+            except Exception:
+                pass
+            raw = file.file.read(_MAX_UPLOAD_BYTES + 1)
             if len(raw) > _MAX_UPLOAD_BYTES:
-                raise ValueError(f"文件过大（{len(raw)} 字节），单文件上限 {_MAX_UPLOAD_BYTES // 1024 // 1024}MB")
+                raise ValueError(
+                    f"文件过大（超过 {_MAX_UPLOAD_BYTES // 1024 // 1024}MB），单文件上限 {_MAX_UPLOAD_BYTES // 1024 // 1024}MB"
+                )
             if ext == "pdf":
                 from PyPDF2 import PdfReader
                 from io import BytesIO

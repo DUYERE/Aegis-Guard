@@ -34,6 +34,13 @@ class AuditLog(Base):
     # 事件来源：gateway / scan / agent / rag / evaluation / unknown
     # 用于把生产流量、手动验证、靶场和评测数据分开统计，避免安全评分被测试数据污染。
     source = Column(String(32), default="unknown", server_default="unknown", nullable=False, index=True)
+    # 一次请求/一次 Agent 运行共享的追踪 ID，用于把网关、审批、消息和审计串成时间线。
+    trace_id = Column(String(64), default="", server_default="", nullable=False, index=True)
+    # 实际执行状态：observed（仅观测）/ blocked_gateway / blocked_agent / pending / not_checked / unknown
+    # 注意：action 是策略判定，不等于执行结果；网关真正拒绝、Agent 进入审批等需要单独记录。
+    enforcement_status = Column(
+        String(24), default="unknown", server_default="unknown", nullable=False, index=True
+    )
 
     rule_risk = Column(Float, default=0.0)
     llm_risk = Column(Float, default=0.0)
@@ -58,6 +65,12 @@ class AuditLog(Base):
     auditor_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), default=None, nullable=True)
     auditor_note = Column(Text, default="", nullable=True)     # 审核备注
     audited_at = Column(DateTime, default=None, nullable=True)  # 审核时间
+    # 检测质量反馈（用于统计误报率并沉淀回归样本）：
+    # false_positive / false_negative / confirmed
+    feedback = Column(String(24), default=None, nullable=True, index=True)
+    feedback_note = Column(Text, default="", nullable=True)
+    feedback_by = Column(String(64), default="", nullable=True)
+    feedback_at = Column(DateTime, default=None, nullable=True)
 
     __table_args__ = (
         # 常用查询：按用户 + 时间范围过滤
@@ -102,6 +115,8 @@ class ApprovalRecord(Base):
     scope = Column(String(16), default="prompt", index=True)  # prompt / tool
     tool_name = Column(String(64), default="")
     args_hash = Column(String(64), default="")
+    # 与触发审批的 Agent 运行共享 trace_id，审批通过/拒绝后仍可回溯同一请求。
+    trace_id = Column(String(64), default="", index=True)
     status = Column(String(16), default="pending", index=True)  # pending/approved/rejected
     reviewer_note = Column(Text, default="")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
@@ -122,6 +137,8 @@ class ConversationRecord(Base):
     role = Column(String(32), default="user")
     content = Column(Text, default="")
     metadata_json = Column(Text, default="{}")
+    # 该条消息所属的请求追踪 ID；旧数据为空，不参与轨迹聚合。
+    trace_id = Column(String(64), default="", index=True)
     # 每条消息的安全检测结果
     risk_score = Column(Float, default=0.0)
     action = Column(String(32), default="ALLOW")
@@ -229,6 +246,11 @@ class ApiKey(Base):
     environment = Column(String(16), default="prod", nullable=False)
     scopes = Column(String(256), default="gateway,scan", nullable=False)
     expires_at = Column(DateTime, nullable=True)
+    # 网关配额治理：0 表示不限制
+    rate_limit_per_min = Column(Integer, default=0, nullable=False)
+    monthly_token_quota = Column(Integer, default=0, nullable=False)
+    tokens_used = Column(Integer, default=0, nullable=False)
+    tokens_period = Column(String(16), default="", nullable=False)
 
     __table_args__ = (
         # label 唯一性仅在未撤销的 key 中保证（应用层校验，避免删除后无法重建同名）
@@ -262,15 +284,29 @@ def _ensure_data_dir() -> None:
 _ensure_data_dir()
 engine = create_engine(
     Config.DATABASE_URL,
-    connect_args={"check_same_thread": False},
+    connect_args={"check_same_thread": False, "timeout": 30},
 )
 
 # SQLite 默认关闭外键强制（foreign_keys=OFF），导致 ON DELETE CASCADE 不生效、
 # 删除父行后子表残留孤儿记录。这里在每个新连接上开启外键强制，使级联删除生效。
+# 同时开启 WAL + busy_timeout：读写并发不再相互阻塞（此前主库默认 DELETE 日志，
+# 并发写入易出现 "database is locked"）。设置失败时忽略（如网络挂载不支持 WAL）。
 @event.listens_for(engine, "connect")
 def _enable_sqlite_foreign_keys(dbapi_con, con_record):
     try:
         dbapi_con.execute("PRAGMA foreign_keys=ON")
+    except Exception:
+        pass
+    try:
+        dbapi_con.execute("PRAGMA journal_mode=WAL")
+    except Exception:
+        pass
+    try:
+        dbapi_con.execute("PRAGMA busy_timeout=30000")
+    except Exception:
+        pass
+    try:
+        dbapi_con.execute("PRAGMA synchronous=NORMAL")
     except Exception:
         pass
 
@@ -287,12 +323,15 @@ def init_db() -> None:
     _migrate_approval_updated_at()
     _migrate_approval_scope()
     _migrate_conversation_detections()
+    _migrate_trace_columns()
     _migrate_agent_sessions()
     _migrate_llm_configs()
     _migrate_users_must_change_password()
     _migrate_users_security_fields()
     _migrate_api_keys_from_file()
     _migrate_api_key_governance()
+    _migrate_api_key_quota_columns()
+    _migrate_audit_feedback_columns()
     _migrate_system_settings()
     _migrate_users_token_version()
 
@@ -374,6 +413,49 @@ def _migrate_conversation_detections() -> None:
         for col, ddl in expected_columns.items():
             if col not in existing:
                 conn.exec_driver_sql(f"ALTER TABLE conversation_records ADD COLUMN {col} {ddl}")
+        conn.commit()
+
+
+def _migrate_trace_columns() -> None:
+    """为审计、审批、会话表追加 trace_id / 执行状态字段（幂等）。
+
+    SQLite 的 CREATE TABLE 不会给旧库补列，因此这里用 PRAGMA 检测后 ALTER TABLE。
+    enforcement_status 默认 unknown，避免把历史记录误标成“已阻断”或“已观测”。
+    """
+    table_columns = {
+        "audit_logs": {
+            "trace_id": "VARCHAR(64) DEFAULT ''",
+            "enforcement_status": "VARCHAR(24) DEFAULT 'unknown' NOT NULL",
+        },
+        "approval_records": {
+            "trace_id": "VARCHAR(64) DEFAULT ''",
+        },
+        "conversation_records": {
+            "trace_id": "VARCHAR(64) DEFAULT ''",
+        },
+    }
+    index_specs = {
+        "audit_logs": (
+            ("ix_audit_logs_trace_id", "trace_id"),
+            ("ix_audit_logs_enforcement_status", "enforcement_status"),
+        ),
+        "approval_records": (
+            ("ix_approval_records_trace_id", "trace_id"),
+        ),
+        "conversation_records": (
+            ("ix_conversation_records_trace_id", "trace_id"),
+        ),
+    }
+    with engine.connect() as conn:
+        for table, columns in table_columns.items():
+            existing = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+            for col, ddl in columns.items():
+                if col not in existing:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+            indexes = {row[1] for row in conn.exec_driver_sql(f"PRAGMA index_list({table})")}
+            for index_name, column in index_specs.get(table, ()):
+                if index_name not in indexes:
+                    conn.exec_driver_sql(f"CREATE INDEX {index_name} ON {table}({column})")
         conn.commit()
 
 
@@ -516,6 +598,38 @@ def _migrate_api_key_governance() -> None:
         for col, ddl in expected_columns.items():
             if col not in existing:
                 conn.exec_driver_sql(f"ALTER TABLE api_keys ADD COLUMN {col} {ddl}")
+        conn.commit()
+
+
+def _migrate_api_key_quota_columns() -> None:
+    """为 api_keys 表追加网关限流/Token 配额字段（幂等）。"""
+    expected_columns = {
+        "rate_limit_per_min": "INTEGER DEFAULT 0 NOT NULL",
+        "monthly_token_quota": "INTEGER DEFAULT 0 NOT NULL",
+        "tokens_used": "INTEGER DEFAULT 0 NOT NULL",
+        "tokens_period": "VARCHAR(16) DEFAULT '' NOT NULL",
+    }
+    with engine.connect() as conn:
+        existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(api_keys)")}
+        for col, ddl in expected_columns.items():
+            if col not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE api_keys ADD COLUMN {col} {ddl}")
+        conn.commit()
+
+
+def _migrate_audit_feedback_columns() -> None:
+    """为 audit_logs 表追加误报/漏报反馈字段（幂等）。"""
+    expected_columns = {
+        "feedback": "VARCHAR(24)",
+        "feedback_note": "TEXT",
+        "feedback_by": "VARCHAR(64)",
+        "feedback_at": "DATETIME",
+    }
+    with engine.connect() as conn:
+        existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(audit_logs)")}
+        for col, ddl in expected_columns.items():
+            if col not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE audit_logs ADD COLUMN {col} {ddl}")
         conn.commit()
 
 

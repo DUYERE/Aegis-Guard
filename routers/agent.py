@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from agent.graph import run_agent
 from agent.human_approval import approval_manager
+from audit.logger import AuditLogger
 from core.schemas import AgentRunRequest, AgentSessionRenameRequest, ToolCheckRequest
 from core.utils import _check_rate_limit
 from database.models import SessionLocal, AgentSession, ConversationRecord
@@ -38,13 +39,17 @@ def _iso(dt):
 
 
 def _ensure_session(user_id: int, thread_id: str, title: str = None) -> None:
-    """确保 session 存在，不存在则创建；同时更新 updated_at 和 title。"""
+    """确保 session 存在，不存在则创建；同时更新 updated_at。
+
+    仅新建会话或现有标题为空/默认「新对话」时才写入默认标题，
+    避免每次发送消息都用 user_input[:30] 覆盖用户手动重命名的会话标题。
+    """
     internal_thread_id = _build_user_thread_id(user_id, thread_id)
     db = SessionLocal()
     try:
         session = db.query(AgentSession).filter_by(thread_id=internal_thread_id).first()
         if session:
-            if title:
+            if title and (not session.title or session.title == "新对话"):
                 session.title = title
             session.updated_at = datetime.now(timezone.utc)
         else:
@@ -59,6 +64,91 @@ def _ensure_session(user_id: int, thread_id: str, title: str = None) -> None:
         db.close()
 
 
+def _audit_agent_run(
+    *,
+    prompt: str,
+    username: str,
+    client_ip: str,
+    internal_thread_id: str,
+    trace_id: str,
+    action: str,
+    risk_score: float,
+    reason: str = "",
+    detections: list | None = None,
+    judge: dict | None = None,
+    pending: bool = False,
+    blocked: bool = False,
+    resume: bool = False,
+) -> None:
+    """把一次 Agent 运行写入审计，并标记真实执行状态。
+
+    resume=True 表示本次是审批后的恢复执行：此时不应再插入第二条「安全决策」，
+    而是回写原 trace 的执行状态，避免同一 trace 出现 REVIEW(pending) 与 ALLOW 两条互相矛盾的结论。
+    """
+    if pending or action == "REVIEW":
+        enforcement_status = "pending"
+    elif blocked or action == "BLOCK":
+        enforcement_status = "blocked_agent"
+    else:
+        enforcement_status = "observed"
+    db = SessionLocal()
+    try:
+        if resume and trace_id:
+            updated = AuditLogger.update_agent_result(
+                db,
+                trace_id,
+                # 恢复执行只更新结论与状态，保留原审批原因/检测明细，避免把「需人工审批」洗成「Risk acceptable」
+                risk_score=float(risk_score or 0.0),
+                reason="",
+                detections=[],
+                judge={},
+                enforcement_status=enforcement_status,
+            )
+            if updated is not None:
+                return
+        AuditLogger.log_agent_result(
+            db,
+            prompt=prompt,
+            user_id=username,
+            client_ip=client_ip,
+            session_id=internal_thread_id,
+            trace_id=trace_id,
+            risk_score=float(risk_score or 0.0),
+            action=action or "ALLOW",
+            reason=reason or "",
+            detections=detections or [],
+            judge=judge or {},
+            enforcement_status=enforcement_status,
+        )
+    except Exception:
+        # 审计失败不应阻断 Agent 返回结果
+        pass
+    finally:
+        db.close()
+
+
+def _resolve_audit_review(approval_req, *, approved: bool, admin, note: str = "") -> None:
+    """审批结束后同步审计状态，保持审批中心与审计中心口径一致。"""
+    trace_id = getattr(approval_req, "trace_id", "") or ""
+    if not trace_id:
+        return
+    db = SessionLocal()
+    try:
+        AuditLogger.resolve_pending_review(
+            db,
+            trace_id,
+            approved=approved,
+            auditor_id=getattr(admin, "id", None),
+            note=note,
+            source="agent",
+        )
+    except Exception:
+        # 审计回写失败不应影响审批本身
+        pass
+    finally:
+        db.close()
+
+
 @router.post("/run")
 def agent_run(body: AgentRunRequest, req: Request, current_user: User = Depends(require_login)):
     # 速率限制改用 user_id 作为 key，避免用户通过轮换 thread_id 绕过限制
@@ -67,7 +157,8 @@ def agent_run(body: AgentRunRequest, req: Request, current_user: User = Depends(
 
     # 租户隔离：将用户原始 thread_id 映射为带 user_id 前缀的内部 thread_id
     internal_thread_id = _build_user_thread_id(current_user.id, body.thread_id)
-
+    # 每次运行生成独立的 trace_id；恢复审批时沿用原审批的 trace，保持时间线连续。
+    trace_id = uuid.uuid4().hex
     # 自动创建/更新 session，title 用首条消息前 30 字符
     session_title = body.user_input[:30] if body.user_input else None
     _ensure_session(current_user.id, body.thread_id, session_title)
@@ -79,11 +170,20 @@ def agent_run(body: AgentRunRequest, req: Request, current_user: User = Depends(
             raise HTTPException(status_code=404, detail="Approval request not found")
         if not approval_req.thread_id.startswith(f"u{current_user.id}__"):
             raise HTTPException(status_code=403, detail="无权访问该审批请求")
+        trace_id = getattr(approval_req, "trace_id", "") or trace_id
 
+    client_ip = req.client.host if req.client else ""
     try:
         # 透传用户角色，供 mcp_tool_node 做权限校验
         user_role = getattr(current_user, "role", "user")
-        result = run_agent(body.user_input, internal_thread_id, approval_id=body.approval_id, user_role=user_role, model_id=body.model_id)
+        result = run_agent(
+            body.user_input,
+            internal_thread_id,
+            approval_id=body.approval_id,
+            user_role=user_role,
+            model_id=body.model_id,
+            trace_id=trace_id,
+        )
     except Exception as e:
         # 兼容旧版 langgraph：interrupt 以异常形式抛出（langgraph<1.0）
         err_type = type(e).__name__
@@ -91,9 +191,21 @@ def agent_run(body: AgentRunRequest, req: Request, current_user: User = Depends(
             pending = approval_manager.list_by_thread(internal_thread_id)
             if pending:
                 approval_req = pending[-1]
+                _audit_agent_run(
+                    prompt=approval_req.user_input or body.user_input,
+                    username=current_user.username,
+                    client_ip=client_ip,
+                    internal_thread_id=internal_thread_id,
+                    trace_id=trace_id,
+                    action="REVIEW",
+                    risk_score=approval_req.risk_score,
+                    reason=approval_req.reason,
+                    pending=True,
+                )
                 return {
                     "status": "pending_approval",
                     "approval_id": approval_req.id,
+                    "trace_id": trace_id,
                     "user_input": approval_req.user_input,
                     "risk_score": approval_req.risk_score,
                     "reason": approval_req.reason,
@@ -111,9 +223,23 @@ def agent_run(body: AgentRunRequest, req: Request, current_user: User = Depends(
             pending = approval_manager.list_by_thread(internal_thread_id)
             if pending:
                 approval_id = pending[0].id
+        _audit_agent_run(
+            prompt=result.get("user_input", body.user_input),
+            username=current_user.username,
+            client_ip=client_ip,
+            internal_thread_id=internal_thread_id,
+            trace_id=trace_id,
+            action=result.get("action", "REVIEW"),
+            risk_score=result.get("risk_score", 0.0),
+            reason=result.get("policy_reason", ""),
+            detections=result.get("detections", []),
+            judge=result.get("judge"),
+            pending=True,
+        )
         return {
             "status": "pending_approval",
             "approval_id": approval_id,
+            "trace_id": trace_id,
             "user_input": result.get("user_input", body.user_input),
             "risk_score": result.get("risk_score", 0.0),
             "reason": result.get("policy_reason", ""),
@@ -129,6 +255,20 @@ def agent_run(body: AgentRunRequest, req: Request, current_user: User = Depends(
     mem_thread_id = result.get("memory_thread_id") or internal_thread_id
     # 更新 session 的 updated_at
     _ensure_session(current_user.id, body.thread_id)
+    _audit_agent_run(
+        prompt=result.get("user_input", body.user_input),
+        username=current_user.username,
+        client_ip=client_ip,
+        internal_thread_id=internal_thread_id,
+        trace_id=trace_id,
+        action=result.get("action", "ALLOW"),
+        risk_score=result.get("risk_score", 0.0),
+        reason=result.get("policy_reason", ""),
+        detections=result.get("detections", []),
+        judge=result.get("judge"),
+        blocked=result.get("blocked", False),
+        resume=bool(body.approval_id),
+    )
     return {
         "user_input": result.get("user_input", body.user_input),
         "risk_score": result.get("risk_score", 0),
@@ -137,6 +277,7 @@ def agent_run(body: AgentRunRequest, req: Request, current_user: User = Depends(
         "detections": result.get("detections", []),
         "judge": result.get("judge"),
         "blocked": result.get("blocked", False),
+        "trace_id": trace_id,
         "response": result.get("response", ""),
         "thread_id": body.thread_id,
         # 检测器详情与对话记忆透传，供前端可视化
@@ -181,9 +322,11 @@ def _auto_resume_after_approval(approval_id: str) -> None:
     thread_id = req.thread_id
     user_input = req.user_input
     status = req.status.value if hasattr(req.status, "value") else req.status
+    trace_id = getattr(req, "trace_id", "") or ""
 
     # 解析发起用户角色，供恢复执行时的权限校验（mcp_tool_node 依据角色决策）
     user_role = "user"
+    username = "unknown"
     uid = _parse_user_id_from_thread(thread_id)
     if uid is not None:
         db = SessionLocal()
@@ -191,6 +334,7 @@ def _auto_resume_after_approval(approval_id: str) -> None:
             u = db.query(User).filter_by(id=uid).first()
             if u is not None:
                 user_role = getattr(u, "role", "user") or "user"
+                username = getattr(u, "username", "unknown") or "unknown"
         finally:
             db.close()
 
@@ -200,17 +344,31 @@ def _auto_resume_after_approval(approval_id: str) -> None:
             note = "✅ 审批已通过，Agent 正在恢复执行…"
         else:
             note = "⛔ 审批已拒绝，Agent 将停止执行该请求。"
-        get_memory().add(thread_id, "system", note)
+        get_memory().add(thread_id, "system", note, trace_id=trace_id)
     except Exception as e:
         logger.error("inject resume system note failed: id=%s err=%s", approval_id, e)
 
     # 恢复执行（同步，内部自带线程池 + 超时保护）
     try:
-        run_agent(user_input, thread_id, approval_id=approval_id, user_role=user_role)
+        result = run_agent(user_input, thread_id, approval_id=approval_id, user_role=user_role, trace_id=trace_id)
+        _audit_agent_run(
+            prompt=result.get("user_input", user_input),
+            username=username,
+            client_ip="",
+            internal_thread_id=thread_id,
+            trace_id=trace_id,
+            action=result.get("action", "ALLOW"),
+            risk_score=result.get("risk_score", 0.0),
+            reason=result.get("policy_reason", ""),
+            detections=result.get("detections", []),
+            judge=result.get("judge"),
+            blocked=result.get("blocked", False),
+            resume=True,
+        )
     except Exception as e:
         logger.error("auto-resume after approval failed: id=%s err=%s", approval_id, e)
         try:
-            get_memory().add(thread_id, "system", f"⚠️ 恢复执行失败：{e}")
+            get_memory().add(thread_id, "system", f"⚠️ 恢复执行失败：{e}", trace_id=trace_id)
         except Exception:
             pass
 
@@ -389,6 +547,8 @@ def approve_request(request_id: str, note: str = Query("", description="审批�
     req = approval_manager.approve(request_id, note)
     if not req:
         raise HTTPException(status_code=404, detail="Approval request not found or already processed")
+    # 审批结果回写审计：否则审批中心已处理，审计仍是「待审核」，同一事件要审两次。
+    _resolve_audit_review(req, approved=True, admin=_admin, note=note)
     # 服务端驱动恢复：后台线程恢复执行并注入「已恢复执行」系统提示，
     # 不再依赖前端补发原消息（解决「审批通过但需手动重发」缺陷）。
     threading.Thread(target=_auto_resume_after_approval, args=(request_id,), daemon=True).start()
@@ -406,6 +566,7 @@ def reject_request(request_id: str, note: str = Query("", description="拒绝原
     req = approval_manager.reject(request_id, note)
     if not req:
         raise HTTPException(status_code=404, detail="Approval request not found or already processed")
+    _resolve_audit_review(req, approved=False, admin=_admin, note=note)
     # 服务端驱动恢复：后台线程生成拒绝拦截响应并注入「已停止执行」系统提示。
     threading.Thread(target=_auto_resume_after_approval, args=(request_id,), daemon=True).start()
     return {
@@ -451,8 +612,10 @@ def agent_check_tool(body: ToolCheckRequest, _user: User = Depends(require_login
         arguments = {"input": args_str}
 
     # 调用与实际执行一致的安全扫描（含权限+注入+路径遍历+SQL注入检测）
+    # 角色必须取自服务端登录态，不能信任请求体里的 user_role（普通用户可伪造 admin）
+    user_role = getattr(_user, "role", "user") or "user"
     executor = get_mcp_executor()
-    scan_result = executor.scanner.scan_tool_call(body.tool_name, arguments, body.user_role)
+    scan_result = executor.scanner.scan_tool_call(body.tool_name, arguments, user_role)
 
     action = scan_result["action"]
     requires_approval = scan_result.get("requires_approval", False)
@@ -463,7 +626,7 @@ def agent_check_tool(body: ToolCheckRequest, _user: User = Depends(require_login
     if action == "ALLOW":
         allowed = True
     elif action == "REVIEW":
-        allowed = body.user_role == "admin"  # admin 可直接执行，非 admin 需审批
+        allowed = user_role == "admin"  # admin 可直接执行，非 admin 需审批
     else:  # BLOCK
         allowed = False
 

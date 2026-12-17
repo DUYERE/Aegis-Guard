@@ -2,7 +2,7 @@
 
 按模块拆分后的结构：
 - core/         : 全局单例、辅助函数、Schema、异常处理器、WebSocket 管理器
-- routers/      : 17 个功能域路由（basic/health/scan/audit/auth/rag/agent/mcp/...）
+- routers/      : 按功能域拆分的路由（basic/health/scan/audit/auth/gateway/agent/mcp/lab/...）
 
 本文件仅负责：
 1. 创建 FastAPI 实例并配置 lifespan / CORS
@@ -12,6 +12,9 @@
 import sys
 import asyncio
 import logging
+import threading
+import time
+from pathlib import Path
 
 # Windows 下 ProactorEventLoop 有 socketpair 权限问题，强制使用 SelectorEventLoop
 if sys.platform == "win32":
@@ -30,7 +33,7 @@ from database.models import init_db
 from security.user_auth import ensure_default_admin
 
 # 路由模块：核心控制面始终加载；RAG / Agent / MCP / 评测 / 网关按功能开关
-# 条件加载，避免仅做防护时把 Chroma、bge-m3、deepeval 等重依赖拖进启动路径。
+# 条件加载（FEATURE_RAG 等默认关闭），避免仅做防护时把 Chroma 等重依赖拖进启动路径。
 from routers import (
     audit,
     auth,
@@ -38,10 +41,11 @@ from routers import (
     dashboard,
     frontend,
     health,
+    inventory,
+    lab,
     llm,
     rules,
     scan,
-    tenant,
     trends,
     ws,
 )
@@ -49,7 +53,7 @@ from routers import config as config_router
 
 rag = agent = mcp = evaluation = gateway = None
 
-if feature_enabled("FEATURE_RAG", True):
+if feature_enabled("FEATURE_RAG", False):
     from routers import rag
 if feature_enabled("FEATURE_AGENT", True):
     from routers import agent
@@ -76,11 +80,35 @@ async def lifespan(app: FastAPI):
     )
     # RAG 种子知识库自动导入（后台执行；仅显式开启 FEATURE_RAG_SEED 时）
     # 默认关闭，避免仅做防护的部署在首次启动时下载/加载 2.3GB 嵌入模型。
-    if feature_enabled("FEATURE_RAG", True) and feature_enabled("FEATURE_RAG_SEED", False):
+    if feature_enabled("FEATURE_RAG", False) and feature_enabled("FEATURE_RAG_SEED", False):
         asyncio.get_running_loop().run_in_executor(
             None, _seed_rag_background
         )
+    # 审计日志保留天数清理（启动时一次 + 后台每 6 小时一次）
+    threading.Thread(target=_audit_cleanup_loop, daemon=True, name="audit-cleanup").start()
     yield
+
+
+def _audit_cleanup_loop():
+    """按 AUDIT_RETENTION_DAYS 清理过期审计记录；0 表示不清理。"""
+    log = logging.getLogger("ai-security")
+    while True:
+        try:
+            from audit.logger import AuditLogger
+            from core.features import feature_int
+            from database.models import SessionLocal
+            days = feature_int("AUDIT_RETENTION_DAYS", 90)
+            if days > 0:
+                db = SessionLocal()
+                try:
+                    deleted = AuditLogger.cleanup_expired(db, days)
+                    if deleted:
+                        log.info("Audit cleanup: removed %d expired logs (retention=%d days)", deleted, days)
+                finally:
+                    db.close()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Audit cleanup failed: %s", exc)
+        time.sleep(6 * 3600)
 
 
 def _check_llm_background():
@@ -198,7 +226,9 @@ async def _security_headers(request, call_next):
 register_exception_handlers(app)
 
 # 静态资源挂载：CSS/JS 拆分后的独立文件，通过 /static/* 访问
-app.mount("/static", StaticFiles(directory="frontend/static"), name="frontend-static")
+# 使用基于 __file__ 的绝对路径，避免服务从非项目根目录启动（如 systemd/IDE）时 404
+_STATIC_DIR = Path(__file__).resolve().parent / "frontend" / "static"
+app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="frontend-static")
 
 # 挂载所有 Router（顺序无依赖，前端 /app 注册在最后避免覆盖其他 GET /xxx）
 app.include_router(basic.router)
@@ -217,11 +247,13 @@ if mcp is not None:
 if gateway is not None:
     app.include_router(gateway.router)
 app.include_router(dashboard.router)
+app.include_router(inventory.router)
+app.include_router(lab.router)
 app.include_router(trends.router)
 app.include_router(rules.router)
 app.include_router(llm.router)
 app.include_router(config_router.router)
-app.include_router(tenant.router)
+# 说明：伪多租户路由 /tenant/* 已下线（系统为单管理员部署模型，前端不再调用）
 app.include_router(ws.router)
 app.include_router(frontend.router)
 

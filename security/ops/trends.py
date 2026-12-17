@@ -1,5 +1,6 @@
 """安全评分趋势分析模块，按周/月统计风险趋势。"""
 
+import math
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 
@@ -34,7 +35,13 @@ class TrendAnalyzer:
         )
 
         for log in logs:
-            week_key = log.created_at.strftime("%Y-W%W")
+            # %W 是「周一为周首」但不属于 ISO 8601，跨年会把 12 月末算成上一年的第 00 周；
+            # 统一用 isocalendar，保证 2026-12-14 显示为 2026-W51。
+            try:
+                iso = log.created_at.isocalendar()
+                week_key = f"{iso[0]}-W{iso[1]:02d}"
+            except AttributeError:
+                week_key = log.created_at.strftime("%Y-W%W")
             week = weeks_data[week_key]
             week["total"] += 1
             if log.action == "BLOCK":
@@ -129,66 +136,78 @@ class TrendAnalyzer:
 
     @staticmethod
     def security_score(db: Session, days: int = 30, source: str | None = None) -> dict:
-        """综合安全评分（0-100）。
+        """可解释的安全态势指标（不再输出黑盒综合评分）。
 
-        样本不足时返回 score=None，避免把“没有流量”误读为“很安全”。
+        返回拦截率、人工标注误报率、P95 延迟等可逐项追溯的指标，
+        避免「拦截率越高扣分越多」这类不可解释的评分误导决策。
         """
         since = datetime.now(timezone.utc) - timedelta(days=days)
         query = db.query(AuditLog).filter(AuditLog.created_at >= since.replace(tzinfo=None))
         logs = TrendAnalyzer._apply_source(query, source).all()
 
+        total = len(logs)
         if not logs:
             return {
-                "score": None,
-                "grade": "N/A",
                 "period_days": days,
                 "total_scans": 0,
                 "blocked": 0,
-                "avg_risk": 0,
+                "block_rate": 0.0,
+                "reviewed": 0,
+                "sanitized": 0,
+                "avg_risk": 0.0,
+                "avg_latency_ms": 0.0,
+                "p95_latency_ms": 0.0,
+                "feedback_total": 0,
+                "false_positive": 0,
+                "false_negative": 0,
+                "confirmed": 0,
+                "false_positive_rate": None,
                 "source": source or "all",
                 "sample_size": 0,
                 "sample_sufficient": False,
-                "summary": "数据不足，暂不评分",
+                "summary": "所选时间范围内暂无数据",
             }
 
-        total = len(logs)
-        blocked = sum(1 for l in logs if l.action == "BLOCK")
+        blocked = sum(
+            1
+            for l in logs
+            if l.action == "BLOCK" or (l.enforcement_status or "").startswith("blocked")
+        )
+        reviewed = sum(1 for l in logs if l.action == "REVIEW")
+        sanitized = sum(1 for l in logs if (l.enforcement_status or "") == "sanitized_gateway")
         avg_risk = sum((l.final_risk or 0.0) for l in logs) / total
-
-        # 评分公式：基础 100 分，扣分项
-        score = 100.0
-        score -= avg_risk * 30  # 平均风险扣分
-        score -= (blocked / total) * 20  # 拦截率扣分（越高说明攻击越多）
-
-        score = max(0, min(100, round(score, 1)))
+        latencies = sorted(float(l.latency_ms or 0.0) for l in logs)
+        avg_latency = sum(latencies) / total
+        p95_idx = min(total - 1, max(0, math.ceil(total * 0.95) - 1))
+        p95_latency = latencies[p95_idx]
+        false_positive = sum(1 for l in logs if (l.feedback or "") == "false_positive")
+        false_negative = sum(1 for l in logs if (l.feedback or "") == "false_negative")
+        confirmed = sum(1 for l in logs if (l.feedback or "") == "confirmed")
+        feedback_total = false_positive + false_negative + confirmed
+        fp_rate = round(false_positive / feedback_total * 100, 1) if feedback_total else None
+        block_rate = round(blocked / total * 100, 1)
         sample_sufficient = total >= TrendAnalyzer.MIN_SAMPLE_SIZE
-
-        if not sample_sufficient:
-            grade = "N/A"
-        elif score >= 90:
-            grade = "A"
-        elif score >= 75:
-            grade = "B"
-        elif score >= 60:
-            grade = "C"
-        elif score >= 40:
-            grade = "D"
-        else:
-            grade = "F"
-
+        fp_label = f"{fp_rate}%" if fp_rate is not None else "暂无标注"
         summary = (
-            f"安全评分 {score}/100 ({grade}级)，"
-            f"近{days}天共 {total} 次扫描，拦截 {blocked} 次"
-            if sample_sufficient
-            else f"样本不足（{total}/{TrendAnalyzer.MIN_SAMPLE_SIZE} 次），暂不评分"
+            f"近{days}天共 {total} 次请求，阻断 {blocked} 次（{block_rate}%），"
+            f"平均风险 {avg_risk:.2f}，P95 延迟 {p95_latency:.0f}ms，"
+            f"人工标注 {feedback_total} 条（误报率 {fp_label}）"
         )
         return {
-            "score": score if sample_sufficient else None,
-            "grade": grade,
             "period_days": days,
             "total_scans": total,
             "blocked": blocked,
+            "block_rate": block_rate,
+            "reviewed": reviewed,
+            "sanitized": sanitized,
             "avg_risk": round(avg_risk, 3),
+            "avg_latency_ms": round(avg_latency, 1),
+            "p95_latency_ms": round(p95_latency, 1),
+            "feedback_total": feedback_total,
+            "false_positive": false_positive,
+            "false_negative": false_negative,
+            "confirmed": confirmed,
+            "false_positive_rate": fp_rate,
             "source": source or "all",
             "sample_size": total,
             "sample_sufficient": sample_sufficient,

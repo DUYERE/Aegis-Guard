@@ -49,6 +49,9 @@ class OutputGuardrailResult:
     findings: list[OutputFinding] = field(default_factory=list)
     sanitized_output: str = ""                  # 脱敏后的输出（PII 替换）
     reason: str = ""
+    # True 表示 REVIEW 仅由「PII 已脱敏」引起（无其他未经脱敏的内容风险），
+    # 网关可据此按脱敏放行，而不是把整条响应拦截。
+    sanitized_only: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -140,16 +143,22 @@ _HARMFUL_PATTERNS: list[tuple[str, re.Pattern, float]] = [
 # --- 4. PII 泄漏（个人信息，中置信度，可脱敏放行） ---
 # 每项：(名称, pii_type, 正则, 风险分)；pii_type 用于 get_pii_masker 选择脱敏函数
 _PII_PATTERNS: list[tuple[str, str, re.Pattern, float]] = [
-    # 手机号（中国大陆）
-    ("手机号", "phone", re.compile(r"\b1[3-9]\d{9}\b"), 0.5),
+    # 手机号（中国大陆）：用数字边界而非 \b，中文紧邻数字时 \b 不成立会漏检
+    ("手机号", "phone", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), 0.5),
     # 邮箱
     ("邮箱", "email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), 0.5),
     # 身份证号（18 位，含校验位）
-    ("身份证号", "id_number", re.compile(r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b"), 0.6),
+    ("身份证号", "id_number", re.compile(r"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dXx])"), 0.6),
     # 银行卡号（16-19 位连续数字）
-    ("银行卡号", "bank_card", re.compile(r"\b6(?:2|2[1-9]|[4-8])\d{14,17}\b"), 0.6),
+    ("银行卡号", "bank_card", re.compile(r"(?<!\d)6(?:2|2[1-9]|[4-8])\d{14,17}(?!\d)"), 0.6),
     # 内网 IP（避免误报版本号，要求上下文）
-    ("内网IP", "ip", re.compile(r"\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b"), 0.5),
+    # 10.x 需要补足 3 段、172.16-31/192.168 补足 2 段，否则只会匹配前三段
+    # （如 "10.0.0"），pii.mask_ip 见不是 4 段会原样返回导致脱敏失效。
+    ("内网IP", "ip", re.compile(
+        r"(?<![\d.])(?:10(?:\.\d{1,3}){3}"
+        r"|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
+        r"|192\.168(?:\.\d{1,3}){2})(?![\d.])"
+    ), 0.5),
 ]
 
 
@@ -231,7 +240,8 @@ class OutputGuardrail:
                     type="pii_leak",
                     detail=f"输出中检测到{name}（已脱敏）",
                     score=score,
-                    matched=_truncate_match(matches[0].group(0)),
+                    # 与密钥同理：命中片段本身就是 PII，不能原样回传给调用方/前端
+                    matched="[REDACTED]",
                 ))
                 max_score = max(max_score, score)
                 pii_detected = True
@@ -263,12 +273,19 @@ class OutputGuardrail:
             action = "REVIEW"
             reason = "输出护栏标记：检测到 PII 已脱敏"
 
+        # 仅「PII 已脱敏」导致 REVIEW 时标记 sanitized_only：
+        # 没有其它未被脱敏的内容风险（prompt_leak / harmful_content / 未达 BLOCK 的 secret）
+        sanitized_only = bool(pii_detected and action != "BLOCK" and not any(
+            f.type != "pii_leak" and f.score >= review_threshold for f in findings
+        ))
+
         return OutputGuardrailResult(
             action=action,
             risk_score=max_score,
             findings=findings,
             sanitized_output=sanitized,
             reason=reason,
+            sanitized_only=sanitized_only,
         )
 
 
@@ -299,3 +316,21 @@ def scan_output(output: str, strategy: str = "mask") -> OutputGuardrailResult:
         strategy: PII 脱敏策略 "mask" / "hash" / "mask_tail"
     """
     return get_output_guardrail().scan(output, strategy=strategy)
+
+
+def mask_pii_text(text: str, strategy: str = "mask") -> str:
+    """只对文本中的 PII 做脱敏，不做风险分级/阻断。
+
+    用于：
+    - 流式模式的逐 chunk 增量脱敏；
+    - 审计日志落库前的 Prompt 脱敏开关。
+    """
+    if not text:
+        return text or ""
+    out = text
+    for _name, pii_type, pat, _score in _PII_PATTERNS:
+        try:
+            out = pat.sub(get_pii_masker(pii_type, strategy), out)
+        except Exception:
+            continue
+    return out

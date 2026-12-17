@@ -6,9 +6,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from audit.logger import AuditLogger, AUDIT_SOURCES, audit_source_label, normalize_audit_source
+from audit.logger import (
+    AuditLogger,
+    AUDIT_SOURCES,
+    audit_source_label,
+    enforcement_status_label,
+    normalize_audit_source,
+    normalize_enforcement_status,
+)
 from core.utils import _parse_audit_date_range
-from database.models import AuditLog, get_db
+from database.models import ApprovalRecord, AuditLog, ConversationRecord, get_db
 from security.ops.exporter import DataExporter
 from security.user_auth import require_login, require_user_admin, User
 
@@ -28,6 +35,25 @@ def _parse_audit_source(source: Optional[str]) -> Optional[str]:
     return normalized
 
 
+def _normalize_export_filters(
+    action: Optional[str], audit_status: Optional[str], feedback: Optional[str]
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """校验并归一化审计导出筛选参数，语义与 /audit/logs 保持一致。"""
+    action_norm = action.strip().upper() if action else None
+    if action_norm and action_norm not in ("ALLOW", "REVIEW", "BLOCK"):
+        raise HTTPException(status_code=400, detail="action 参数必须为 ALLOW/REVIEW/BLOCK 之一")
+    status_norm = audit_status.strip().lower() if audit_status else None
+    if status_norm and status_norm not in ("pending", "approved", "rejected"):
+        raise HTTPException(status_code=400, detail="audit_status 参数必须为 pending/approved/rejected 之一")
+    fb_norm = feedback.strip().lower() if feedback else None
+    if fb_norm and fb_norm not in ("false_positive", "false_negative", "confirmed", "unmarked"):
+        raise HTTPException(
+            status_code=400,
+            detail="feedback 参数必须为 false_positive/false_negative/confirmed/unmarked 之一",
+        )
+    return action_norm, status_norm, fb_norm
+
+
 def _serialize_log_summary(log: AuditLog) -> dict:
     """列表/摘要序列化：prompt 截断 200 字符，附带审核状态。"""
     return {
@@ -38,6 +64,9 @@ def _serialize_log_summary(log: AuditLog) -> dict:
         "session_id": log.session_id,
         "source": normalize_audit_source(log.source),
         "source_label": audit_source_label(log.source),
+        "trace_id": log.trace_id or "",
+        "enforcement_status": normalize_enforcement_status(log.enforcement_status),
+        "enforcement_label": enforcement_status_label(log.enforcement_status),
         "rule_risk": log.rule_risk,
         "llm_risk": log.llm_risk,
         "final_risk": log.final_risk,
@@ -52,6 +81,10 @@ def _serialize_log_summary(log: AuditLog) -> dict:
         ),
         "auditor_id": log.auditor_id,
         "audited_at": AuditLogger.format_utc(log.audited_at) if log.audited_at else None,
+        "feedback": log.feedback or "",
+        "feedback_note": log.feedback_note or "",
+        "feedback_by": log.feedback_by or "",
+        "feedback_at": AuditLogger.format_utc(log.feedback_at) if log.feedback_at else None,
     }
 
 
@@ -65,6 +98,9 @@ def _serialize_log_detail(log: AuditLog) -> dict:
         "session_id": log.session_id,
         "source": normalize_audit_source(log.source),
         "source_label": audit_source_label(log.source),
+        "trace_id": log.trace_id or "",
+        "enforcement_status": normalize_enforcement_status(log.enforcement_status),
+        "enforcement_label": enforcement_status_label(log.enforcement_status),
         "rule_risk": log.rule_risk,
         "llm_risk": log.llm_risk,
         "final_risk": log.final_risk,
@@ -81,6 +117,10 @@ def _serialize_log_detail(log: AuditLog) -> dict:
         "auditor_id": log.auditor_id,
         "auditor_note": log.auditor_note or "",
         "audited_at": AuditLogger.format_utc(log.audited_at) if log.audited_at else None,
+        "feedback": log.feedback or "",
+        "feedback_note": log.feedback_note or "",
+        "feedback_by": log.feedback_by or "",
+        "feedback_at": AuditLogger.format_utc(log.feedback_at) if log.feedback_at else None,
     }
 
 
@@ -103,11 +143,15 @@ def get_audit_logs(
         None,
         description="来源过滤：gateway/scan/agent/rag/evaluation/unknown/all",
     ),
+    feedback: Optional[str] = Query(
+        None,
+        description="反馈过滤：false_positive/false_negative/confirmed/unmarked",
+    ),
 ):
     # 租户隔离：非管理员仅能查看自己的审计日志，管理员可查看全部
     # 修复（L-002）：AuditLog.user_id 实际存储的是 username 字符串（见 audit/logger.log_scan
     # 传入的 user_id 即 username），而非整数 id。此前用 current_user.id 过滤会导致非 admin
-    # 用户看不到自己的日志（fail-closed，无泄漏，但功能错误）。与 routers/tenant.py:30 保持一致。
+    # 用户看不到自己的日志（fail-closed，无泄漏，但功能错误）。
     is_admin = getattr(current_user, "role", "user") == "admin"
     query = db.query(AuditLog)
     if not is_admin:
@@ -125,6 +169,17 @@ def get_audit_logs(
         query = query.filter(AuditLog.final_risk >= min_risk)
     if q and q.strip():
         query = query.filter(AuditLog.prompt.contains(q.strip()))
+    if feedback:
+        fb = feedback.strip().lower()
+        if fb not in ("false_positive", "false_negative", "confirmed", "unmarked"):
+            raise HTTPException(
+                status_code=400,
+                detail="feedback 参数必须为 false_positive/false_negative/confirmed/unmarked 之一",
+            )
+        if fb == "unmarked":
+            query = query.filter((AuditLog.feedback.is_(None)) | (AuditLog.feedback == ""))
+        else:
+            query = query.filter(AuditLog.feedback == fb)
     if audit_status:
         status = audit_status.lower()
         # 枚举校验：非法值返回 400，避免静默通过导致过滤语义错误
@@ -159,6 +214,109 @@ def get_audit_logs(
         "limit": limit,
         "offset": offset,
         "items": [_serialize_log_summary(log) for log in logs],
+    }
+
+
+@router.get("/trace/{trace_id}")
+def get_trace_timeline(
+    trace_id: str,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_user_admin),
+):
+    """按 trace_id 聚合一次请求的完整时间线。
+
+    只读接口：把审计决策、Agent 对话消息和人工审批合并为同一时间线，
+    用于回答“这次请求到底被拦截了、还是只被观测、审批后来有没有放行”。
+    """
+    trace_id = (trace_id or "").strip()
+    if not trace_id or len(trace_id) > 64:
+        raise HTTPException(status_code=400, detail="trace_id 不合法")
+    if not trace_id.replace("-", "").replace("_", "").isalnum():
+        raise HTTPException(status_code=400, detail="trace_id 不合法")
+
+    audits = (
+        db.query(AuditLog)
+        .filter(AuditLog.trace_id == trace_id)
+        .order_by(AuditLog.created_at.asc())
+        .all()
+    )
+    messages = (
+        db.query(ConversationRecord)
+        .filter(ConversationRecord.trace_id == trace_id)
+        .order_by(ConversationRecord.created_at.asc())
+        .all()
+    )
+    approvals = (
+        db.query(ApprovalRecord)
+        .filter(ApprovalRecord.trace_id == trace_id)
+        .order_by(ApprovalRecord.created_at.asc())
+        .all()
+    )
+
+    events = []
+    for log in audits:
+        events.append({
+            "id": f"audit-{log.id}",
+            "type": "decision",
+            "time": AuditLogger.format_utc(log.created_at),
+            "time_label": AuditLogger.format_utc(log.created_at),
+            "source": normalize_audit_source(log.source),
+            "source_label": audit_source_label(log.source),
+            "title": "安全决策",
+            "description": log.prompt[:300],
+            "action": log.action,
+            "risk": log.final_risk or 0.0,
+            "enforcement_status": normalize_enforcement_status(log.enforcement_status),
+            "enforcement_label": enforcement_status_label(log.enforcement_status),
+        })
+    for rec in messages:
+        role_labels = {"user": "用户消息", "assistant": "助手回复", "system": "系统事件"}
+        events.append({
+            "id": f"message-{rec.id}",
+            "type": "message",
+            "time": AuditLogger.format_utc(rec.created_at),
+            "time_label": AuditLogger.format_utc(rec.created_at),
+            "source": "agent",
+            "source_label": "Agent 验证",
+            "title": role_labels.get(rec.role, f"消息 · {rec.role}"),
+            "description": (rec.content or "")[:500],
+            "action": rec.action or "ALLOW",
+            "risk": rec.risk_score or 0.0,
+            "role": rec.role,
+            "enforcement_status": "observed",
+            "enforcement_label": "仅观测",
+        })
+    for req in approvals:
+        status = req.status or "pending"
+        events.append({
+            "id": f"approval-{req.id}",
+            "type": "approval",
+            "time": AuditLogger.format_utc(req.updated_at or req.created_at),
+            "time_label": AuditLogger.format_utc(req.updated_at or req.created_at),
+            "source": "agent",
+            "source_label": "Agent 验证",
+            "title": "人工审批",
+            "description": (req.reason or req.user_input or "")[:300],
+            "action": "REVIEW",
+            "risk": req.risk_score or 0.0,
+            "approval_status": status,
+            "scope": req.scope or "prompt",
+            "tool_name": req.tool_name or "",
+            "enforcement_status": "pending" if status == "pending" else "observed",
+            "enforcement_label": "待审批" if status == "pending" else f"审批已{ '通过' if status == 'approved' else '拒绝' }",
+        })
+
+    events.sort(key=lambda e: (e.get("time") or "", e.get("id") or ""))
+    return {
+        "trace_id": trace_id,
+        "total": len(events),
+        "events": events,
+        "summary": {
+            "decisions": len(audits),
+            "messages": len(messages),
+            "approvals": len(approvals),
+            "blocked": sum(1 for e in events if e.get("enforcement_status", "").startswith("blocked")),
+        },
     }
 
 
@@ -232,6 +390,50 @@ def review_audit_log(
     }
 
 
+@router.post("/{log_id}/feedback")
+def mark_audit_feedback(
+    log_id: int,
+    feedback: str = Query(..., description="标注：false_positive / false_negative / confirmed / clear"),
+    note: str = Query("", description="标注备注"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user_admin),
+):
+    """人工标注审计判定结果（误报/漏报/确认无误），用于计算误报率。"""
+    log = db.query(AuditLog).filter(AuditLog.id == log_id).first()
+    if not log:
+        raise HTTPException(status_code=404, detail="审计日志不存在")
+    value = feedback.strip().lower()
+    if value not in ("false_positive", "false_negative", "confirmed", "clear"):
+        raise HTTPException(
+            status_code=400,
+            detail="feedback 参数必须为 false_positive/false_negative/confirmed/clear",
+        )
+    if value == "clear":
+        log.feedback = None
+        log.feedback_note = ""
+        log.feedback_by = ""
+        log.feedback_at = None
+    else:
+        log.feedback = value
+        log.feedback_note = (note or "")[:500]
+        log.feedback_by = getattr(current_user, "username", "") or ""
+        log.feedback_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(log)
+    try:
+        from core.instances import get_dashboard_cache
+        get_dashboard_cache().get("entries", {}).clear()
+    except Exception:
+        pass
+    return {
+        "id": log.id,
+        "feedback": log.feedback or "",
+        "feedback_note": log.feedback_note or "",
+        "feedback_by": log.feedback_by or "",
+        "feedback_at": AuditLogger.format_utc(log.feedback_at) if log.feedback_at else None,
+    }
+
+
 @router.get("/stats")
 def get_audit_stats(
     db: Session = Depends(get_db),
@@ -252,10 +454,15 @@ def export_audit_csv(
     limit: int = Query(10000, ge=1, le=100000, description="单次导出上限"),
     source: Optional[str] = Query(None, description="来源过滤，默认全部"),
     q: Optional[str] = Query(None, max_length=200, description="按 Prompt 关键词搜索"),
+    action: Optional[str] = Query(None, description="操作过滤：ALLOW/REVIEW/BLOCK"),
+    audit_status: Optional[str] = Query(None, description="审核状态过滤：pending/approved/rejected"),
+    feedback: Optional[str] = Query(None, description="反馈过滤：false_positive/false_negative/confirmed/unmarked"),
 ):
     sd, ed = _parse_audit_date_range(start_date, end_date)
+    action_n, status_n, feedback_n = _normalize_export_filters(action, audit_status, feedback)
     filename, content = DataExporter.export_audit_csv(
-        db, sd, ed, limit=limit, source=_parse_audit_source(source), q=q
+        db, sd, ed, limit=limit, source=_parse_audit_source(source), q=q,
+        action=action_n, audit_status=status_n, feedback=feedback_n,
     )
     return Response(
         content=content,
@@ -273,10 +480,15 @@ def export_audit_json(
     limit: int = Query(10000, ge=1, le=100000, description="单次导出上限"),
     source: Optional[str] = Query(None, description="来源过滤，默认全部"),
     q: Optional[str] = Query(None, max_length=200, description="按 Prompt 关键词搜索"),
+    action: Optional[str] = Query(None, description="操作过滤：ALLOW/REVIEW/BLOCK"),
+    audit_status: Optional[str] = Query(None, description="审核状态过滤：pending/approved/rejected"),
+    feedback: Optional[str] = Query(None, description="反馈过滤：false_positive/false_negative/confirmed/unmarked"),
 ):
     sd, ed = _parse_audit_date_range(start_date, end_date)
+    action_n, status_n, feedback_n = _normalize_export_filters(action, audit_status, feedback)
     filename, content = DataExporter.export_audit_json(
-        db, sd, ed, limit=limit, source=_parse_audit_source(source), q=q
+        db, sd, ed, limit=limit, source=_parse_audit_source(source), q=q,
+        action=action_n, audit_status=status_n, feedback=feedback_n,
     )
     return Response(
         content=content,

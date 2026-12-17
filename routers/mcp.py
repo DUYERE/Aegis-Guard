@@ -3,6 +3,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -26,6 +27,7 @@ _MCP_HOST = "127.0.0.1"
 _MCP_DEFAULT_PORT = 9100
 _mcp_process: Optional[subprocess.Popen] = None
 _mcp_port: int = _MCP_DEFAULT_PORT
+_mcp_lock = threading.Lock()
 
 
 class MCPServerAction(BaseModel):
@@ -59,63 +61,80 @@ def mcp_server_start(body: Optional[MCPServerAction] = None, _admin: User = Depe
     global _mcp_process, _mcp_port
     project_root = Path(__file__).parent.parent.resolve()
 
-    # 已有进程存活 → 直接返回
-    if _mcp_process is not None and _mcp_process.poll() is None:
-        return {
-            "status": "running",
-            "host": _MCP_HOST,
-            "port": _mcp_port,
-            "url": f"http://{_MCP_HOST}:{_mcp_port}/mcp",
-            "pid": _mcp_process.pid,
-            "tools_count": len(get_mcp_registry().list_tools()),
-            "message": "MCP Server 已在运行",
-            **_mcp_auth_info(project_root),
-        }
+    with _mcp_lock:
+        # 已有进程存活 → 直接返回
+        if _mcp_process is not None and _mcp_process.poll() is None:
+            return {
+                "status": "running",
+                "host": _MCP_HOST,
+                "port": _mcp_port,
+                "url": f"http://{_MCP_HOST}:{_mcp_port}/mcp",
+                "pid": _mcp_process.pid,
+                "tools_count": len(get_mcp_registry().list_tools()),
+                "message": "MCP Server 已在运行",
+                **_mcp_auth_info(project_root),
+            }
 
-    port = (body.port if body and body.port else _MCP_DEFAULT_PORT)
+        port = (body.port if body and body.port else _MCP_DEFAULT_PORT)
+        if not isinstance(port, int) or not (1 <= port <= 65535):
+            raise HTTPException(status_code=400, detail=f"无效端口: {port}（应为 1-65535）")
 
-    # 端口被占用但本地无进程句柄 → 提示冲突（可能是残留进程）
-    if _is_port_in_use(_MCP_HOST, port):
-        raise HTTPException(
-            status_code=409,
-            detail=f"端口 {port} 已被占用，请先释放该端口或指定其他端口",
-        )
+        # 端口被占用但本地无进程句柄 → 提示冲突（可能是残留进程）
+        if _is_port_in_use(_MCP_HOST, port):
+            raise HTTPException(
+                status_code=409,
+                detail=f"端口 {port} 已被占用，请先释放该端口或指定其他端口",
+            )
 
-    creationflags = 0
-    if sys.platform == "win32":
-        # 独立进程组，便于 terminate 时干净退出，不受 Ctrl+C 信号干扰
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
+        creationflags = 0
+        if sys.platform == "win32":
+            # 独立进程组，便于 terminate 时干净退出，不受 Ctrl+C 信号干扰
+            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
 
-    # stderr 重定向到日志文件，便于诊断子进程启动失败的原因
-    # stdin=DEVNULL：后端服务是后台进程，stdin 无效，子进程若继承会导致异常退出
-    err_log = project_root / "logs" / "mcp_server_stderr.log"
-    try:
-        err_log.parent.mkdir(parents=True, exist_ok=True)
-        err_fp = open(err_log, "a", encoding="utf-8")
-    except Exception:
-        err_fp = subprocess.DEVNULL
+        # stderr 重定向到日志文件，便于诊断子进程启动失败的原因
+        # stdin=DEVNULL：后端服务是后台进程，stdin 无效，子进程若继承会导致异常退出
+        err_log = project_root / "logs" / "mcp_server_stderr.log"
+        err_fp = None
+        try:
+            err_log.parent.mkdir(parents=True, exist_ok=True)
+            err_fp = open(err_log, "a", encoding="utf-8")
+        except Exception:
+            err_fp = None
 
-    try:
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "agent.mcp_server",
-             "--host", _MCP_HOST, "--port", str(port)],
-            cwd=str(project_root),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=err_fp,
-            creationflags=creationflags,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"启动 MCP Server 失败: {exc}")
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "agent.mcp_server",
+                 "--host", _MCP_HOST, "--port", str(port)],
+                cwd=str(project_root),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_fp if err_fp is not None else subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            if err_fp is not None:
+                try:
+                    err_fp.close()
+                except Exception:
+                    pass
+            raise HTTPException(status_code=500, detail=f"启动 MCP Server 失败: {exc}")
 
-    _mcp_process = proc
-    _mcp_port = port
+        # 子进程已继承 fd/句柄，父进程不再需要持有该文件对象（避免句柄泄漏）
+        if err_fp is not None:
+            try:
+                err_fp.close()
+            except Exception:
+                pass
+
+        _mcp_process = proc
+        _mcp_port = port
 
     # 等待端口就绪或进程退出（最多 ~5s）
     ready = False
     for _ in range(25):
         if proc.poll() is not None:
-            _mcp_process = None
+            with _mcp_lock:
+                _mcp_process = None
             raise HTTPException(
                 status_code=500,
                 detail="MCP Server 子进程启动后立即退出，请检查 agent/mcp_server.py 与依赖",
@@ -141,22 +160,23 @@ def mcp_server_start(body: Optional[MCPServerAction] = None, _admin: User = Depe
 def mcp_server_stop(_admin: User = Depends(require_user_admin)):
     """停止 MCP Server 子进程。"""
     global _mcp_process
-    if _mcp_process is None or _mcp_process.poll() is not None:
-        _mcp_process = None
-        return {"status": "stopped", "message": "MCP Server 未在运行"}
+    with _mcp_lock:
+        if _mcp_process is None or _mcp_process.poll() is not None:
+            _mcp_process = None
+            return {"status": "stopped", "message": "MCP Server 未在运行"}
 
-    proc = _mcp_process
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+        proc = _mcp_process
+        proc.terminate()
         try:
-            proc.wait(timeout=3)
+            proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            pass
-    pid = proc.pid
-    _mcp_process = None
+            proc.kill()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        pid = proc.pid
+        _mcp_process = None
     return {"status": "stopped", "message": "MCP Server 已停止", "pid": pid}
 
 
@@ -218,7 +238,9 @@ def mcp_get_tool(tool_name: str, _user: User = Depends(require_login)):
 def mcp_execute(body: MCPExecuteRequest, _admin: User = Depends(require_user_admin)):
     """安全执行 MCP 工具调用。"""
     executor = get_mcp_executor()
-    result = executor.execute(body.tool_name, body.arguments, body.user_role, body.dry_run)
+    # 角色以服务端登录态为准，不信任请求体中的 user_role
+    user_role = getattr(_admin, "role", "admin") or "admin"
+    result = executor.execute(body.tool_name, body.arguments, user_role, body.dry_run)
     return result
 
 
@@ -226,5 +248,6 @@ def mcp_execute(body: MCPExecuteRequest, _admin: User = Depends(require_user_adm
 def mcp_scan(body: MCPExecuteRequest, _user: User = Depends(require_login)):
     """仅扫描 MCP 工具调用（不执行）。"""
     executor = get_mcp_executor()
-    scan_result = executor.scanner.scan_tool_call(body.tool_name, body.arguments, body.user_role)
+    user_role = getattr(_user, "role", "user") or "user"
+    scan_result = executor.scanner.scan_tool_call(body.tool_name, body.arguments, user_role)
     return scan_result

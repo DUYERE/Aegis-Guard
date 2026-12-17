@@ -2,7 +2,7 @@
 #
 # 用途：只需要 OpenAI 兼容网关 + /scan + 审计的控制面部署。
 # 该模式不需要 chromadb、llama-index、torch、transformers、sentence-transformers、
-# deepeval、promptfoo；对应功能通过 FEATURE_RAG=false / FEATURE_EVALUATION=false 关闭。
+# deepeval；对应功能通过 FEATURE_RAG=false / FEATURE_EVALUATION=false 关闭。
 #
 # 安装：
 #   pip install -r requirements-protection.txt

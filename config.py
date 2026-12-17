@@ -36,8 +36,8 @@ def _maybe_enable_hf_offline() -> None:
     """
     if os.getenv("HF_HUB_OFFLINE", "0") == "1":
         return  # 已显式启用
-    # 配置中心可覆盖 Embedding 模型名，未配置时默认 bge-m3
-    model_id = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+    # 配置中心可覆盖 Embedding 模型名，未配置时默认 bge-small-zh-v1.5
+    model_id = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5")
     hf_home = (
         os.getenv("HF_HOME")
         or os.getenv("TRANSFORMERS_CACHE")

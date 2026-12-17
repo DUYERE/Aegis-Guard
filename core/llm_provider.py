@@ -18,7 +18,7 @@ from __future__ import annotations
 import threading
 
 from config import Config
-from database.models import LLMConfig, SessionLocal, SystemSetting, get_db
+from database.models import LLMConfig, SessionLocal, SystemSetting
 
 # ── 上下文模型选择（按 scan / agent 独立维护，持久化到 DB） ─────
 # 内存缓存仅作加速；写入即落库，保证多实例部署一致。
@@ -134,19 +134,26 @@ def get_active_llm_config():
       2. 环境变量 LLM_*（或兼容的 DASHSCOPE_*）
       3. 均无时返回空配置（api_key 为空字符串）
     """
-    # 尝试从数据库获取
+    # 尝试从数据库获取：遍历所有已启用配置，跳过占位符/空 Key 的条目，
+    # 避免第一条是占位符时直接回退环境变量而忽略后面的有效配置。
     try:
-        db = next(get_db())
+        db = SessionLocal()
         try:
-            config = db.query(LLMConfig).filter(LLMConfig.enabled == 1).first()
-            if config and _is_valid_key(config.api_key):
-                return {
-                    "provider": config.provider,
-                    "api_key": (config.api_key or "").strip(),
-                    "api_base_url": _normalize_base_url(config.api_base_url),
-                    "model_name": config.model_name,
-                    "source": "database",
-                }
+            configs = (
+                db.query(LLMConfig)
+                .filter(LLMConfig.enabled == 1)
+                .order_by(LLMConfig.id.asc())
+                .all()
+            )
+            for config in configs:
+                if config and _is_valid_key(config.api_key):
+                    return {
+                        "provider": config.provider,
+                        "api_key": (config.api_key or "").strip(),
+                        "api_base_url": _normalize_base_url(config.api_base_url),
+                        "model_name": config.model_name,
+                        "source": "database",
+                    }
         finally:
             db.close()
     except Exception:
@@ -180,11 +187,15 @@ def is_llm_configured() -> bool:
 
 
 def get_llm_config_by_id(model_id: int) -> dict | None:
-    """根据 ID 获取指定的 LLM 配置。"""
+    """根据 ID 获取指定的已启用 LLM 配置（已禁用的配置不可再被选用）。"""
     try:
-        db = next(get_db())
+        db = SessionLocal()
         try:
-            config = db.query(LLMConfig).filter(LLMConfig.id == model_id).first()
+            config = (
+                db.query(LLMConfig)
+                .filter(LLMConfig.id == model_id, LLMConfig.enabled == 1)
+                .first()
+            )
             if config:
                 return {
                     "provider": config.provider,
@@ -234,12 +245,15 @@ def check_llm_on_startup():
         )
 
 
-def get_llm_client(config=None):
+def get_llm_client(config=None, *, disable_thinking: bool = False):
     """获取 LLM 客户端。
 
     Args:
         config: 可选配置字典，包含 api_key, api_base_url, model_name
                 若不提供，自动调用 get_active_llm_config() 获取
+        disable_thinking: 仅作用于 DeepSeek 思考模型。工具调用续轮必须把
+                reasoning_content 原样回传，而 langchain-openai 当前版本会丢弃该字段，
+                导致第二次调用 400。禁用思考模式可让工具循环稳定工作。
 
     Raises:
         RuntimeError: 当 LLM 未配置时
@@ -257,12 +271,20 @@ def get_llm_client(config=None):
     # 一个可能未配置的 LLM 阻塞全部路由注册。
     from langchain_openai import ChatOpenAI
 
+    extra = {}
+    provider = str(config.get("provider") or "").lower()
+    model_name = str(config.get("model_name") or "").lower()
+    if disable_thinking and ("deepseek" in provider or "deepseek" in model_name):
+        # DeepSeek V3.2 思考模式开关；普通 deepseek-chat 会忽略该字段。
+        extra["extra_body"] = {"thinking": {"type": "disabled"}}
+
     return ChatOpenAI(
         model=config["model_name"],
         api_key=config["api_key"],
         base_url=config["api_base_url"],
         streaming=True,
         timeout=30,
+        **extra,
     )
 
 

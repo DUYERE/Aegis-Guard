@@ -136,6 +136,7 @@ def mcp_tool_node(state: dict) -> dict:
                 scope="tool",
                 tool_name=tool_name,
                 args_hash=args_hash,
+                trace_id=state.get("trace_id", ""),
             )
 
         # interrupt() 恢复时返回 Command(resume=...) 传入的审批决策（dict）
@@ -206,10 +207,29 @@ def _rejected_mcp_result(tool_name: str, tool_args: dict) -> dict:
     }
 
 
-def _emit_mcp_result(result: dict, tool_name: str, tool_args: dict, state: dict) -> dict:
-    """格式化工具结果，并把 tool 结果回写 tool_context，同时清空 mcp_tool_name。
+def _advance_tool_queue(base: dict, state: dict) -> dict:
+    """处理同一轮 LLM 返回的剩余并行 tool_calls；队列为空时清空 mcp_tool_name。
 
-    清空 mcp_tool_name 是关键：它告知 agent_llm_node 本轮工具已执行完毕，
+    必须为每个 tool_call_id 都产出对应的 tool 消息，否则下一轮 LLM 调用会因为
+    assistant.tool_calls 缺少响应消息而报 400。
+    """
+    queue = list(state.get("tool_calls_queue") or [])
+    if queue:
+        nxt = queue[0] or {}
+        base["mcp_tool_name"] = nxt.get("name", "") or ""
+        base["mcp_tool_args"] = nxt.get("args") or {}
+        base["tool_call_id"] = nxt.get("id", "") or ""
+        base["tool_calls_queue"] = queue[1:]
+    else:
+        base["mcp_tool_name"] = ""
+        base["tool_calls_queue"] = []
+    return base
+
+
+def _emit_mcp_result(result: dict, tool_name: str, tool_args: dict, state: dict) -> dict:
+    """格式化工具结果，并把 tool 结果回写 tool_context，同时推进工具队列。
+
+    队列为空时清空 mcp_tool_name：它告知 agent_llm_node 本轮工具已执行完毕，
     下一轮应进入「决策模式」调用 LLM 产出最终回复，而不是再次执行同一工具。
     """
     base = _format_mcp_result(result, tool_name, tool_args)
@@ -220,8 +240,8 @@ def _emit_mcp_result(result: dict, tool_name: str, tool_args: dict, state: dict)
         "tool_call_id": tcid,
         "content": str(base.get("tool_result", "")),
     })
-    base["mcp_tool_name"] = ""
     base["tool_context"] = ctx
+    _advance_tool_queue(base, state)
     # 一次性审批：执行后立即清空，避免同一轮内同工具同参数再次调用时
     # 复用上一条 tool_approved 状态绕过新的审批。
     base["approval_status"] = ""
@@ -234,8 +254,17 @@ def _emit_mcp_result(result: dict, tool_name: str, tool_args: dict, state: dict)
 
 
 def _emit_rejected(tool_name: str, tool_args: dict, state: dict) -> dict:
-    """工具被拒绝时，同样回写 tool_context 并清空 mcp_tool_name，保持循环一致。"""
+    """工具被拒绝时，同样回写 tool_context 并推进工具队列，保持循环一致。"""
     base = _rejected_mcp_result(tool_name, tool_args)
+    # 用审批请求的真实风险与原因回显，避免用户看到「审批被拒」却显示「Risk acceptable」
+    risk = float(state.get("risk_score", 0.0) or 0.0)
+    approval_id = state.get("approval_id", "")
+    if approval_id:
+        req = approval_manager.get(approval_id)
+        if req is not None:
+            risk = max(risk, float(req.risk_score or 0.0))
+    base["risk_score"] = risk
+    base["policy_reason"] = "工具调用未通过人工审批，已停止执行"
     ctx = list(state.get("tool_context") or [])
     tcid = state.get("tool_call_id", "")
     ctx.append({
@@ -243,8 +272,8 @@ def _emit_rejected(tool_name: str, tool_args: dict, state: dict) -> dict:
         "tool_call_id": tcid,
         "content": "Tool call rejected by human approval",
     })
-    base["mcp_tool_name"] = ""
     base["tool_context"] = ctx
+    _advance_tool_queue(base, state)
     base["approval_status"] = ""
     base["approval_scope"] = ""
     base["prompt_approved"] = False

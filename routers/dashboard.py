@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from audit.logger import AUDIT_SOURCES, AuditLogger, audit_source_label
 from core.instances import get_dashboard_cache
 from database.models import ApiKey, AuditLog, get_db
-from security.user_auth import require_login, User
+from security.user_auth import require_login, require_user_admin, User
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -50,21 +50,25 @@ def dashboard_overview(
     ),
 ):
     source_filter = _parse_source(source)
+    admin_view = getattr(_user, "role", "user") == "admin"
+    # 非管理员仅统计自己的审计记录，与 /audit/logs 的可见范围保持一致
+    user_filter = None if admin_view else getattr(_user, "username", "")
     cache = get_dashboard_cache()
-    cache_key = source_filter or "all"
+    scope_key = "global" if admin_view else f"user:{user_filter}"
+    cache_key = f"{scope_key}:{source_filter or 'all'}"
     now = _time.time()
     entry = cache["entries"].get(cache_key)
     if entry and (now - entry["timestamp"]) < cache["ttl"]:
         return entry["data"]
 
-    stats = AuditLogger.get_stats(db, days=7, source=source_filter)
+    stats = AuditLogger.get_stats(db, days=7, source=source_filter, user_id=user_filter)
 
     total_scans = stats["total_scans"]
     blocked = stats["blocked"]
     block_rate = round(blocked / total_scans * 100, 1) if total_scans else 0
 
     data = {
-        "source": cache_key,
+        "source": source_filter or "all",
         "source_label": "全部来源" if not source_filter else audit_source_label(source_filter),
         "total_scans": total_scans,
         "blocked": blocked,
@@ -89,9 +93,9 @@ def dashboard_overview(
 @router.get("/setup")
 def setup_status(
     db: Session = Depends(get_db),
-    _user: User = Depends(require_login),
+    _admin: User = Depends(require_user_admin),
 ):
-    """首次接入进度：上游模型 → API Key → 第一条网关请求 → 验证靶场。"""
+    """首次接入进度：上游模型 → API Key → 第一条网关请求 → 验证靶场（仅管理员）。"""
     upstream_configured = False
     upstream_model = ""
     upstream_error = ""
@@ -168,16 +172,22 @@ def notifications(
     db: Session = Depends(get_db),
     _user: User = Depends(require_login),
 ):
-    """控制台通知：待审核、上游未配置、Key 缺失和近期生产拦截。"""
+    """控制台通知：待审核、上游未配置、Key 缺失和近期生产拦截。
+
+    非管理员只看与自己相关的待审核/拦截；上游未配置、Key 缺失属于全局运维项，
+    仅管理员可见，避免向普通用户暴露全局配置状态。
+    """
     items = []
-    pending = (
-        db.query(AuditLog)
-        .filter(
-            AuditLog.action == "REVIEW",
-            (AuditLog.audit_status == "pending") | (AuditLog.audit_status.is_(None)),
-        )
-        .count()
+    admin_view = getattr(_user, "role", "") == "admin"
+    own_username = getattr(_user, "username", "")
+
+    pending_query = db.query(AuditLog).filter(
+        AuditLog.action == "REVIEW",
+        (AuditLog.audit_status == "pending") | (AuditLog.audit_status.is_(None)),
     )
+    if not admin_view:
+        pending_query = pending_query.filter(AuditLog.user_id == own_username)
+    pending = pending_query.count()
     if pending:
         items.append({
             "id": "pending_reviews",
@@ -189,12 +199,15 @@ def notifications(
         })
 
     upstream_configured = False
-    try:
-        from routers.gateway import _resolve_upstream
-        upstream_configured = bool(_resolve_upstream().get("api_key"))
-    except Exception:  # noqa: BLE001
-        pass
-    if not upstream_configured:
+    upstream_checked = False
+    if admin_view:
+        try:
+            from routers.gateway import _resolve_upstream
+            upstream_configured = bool(_resolve_upstream().get("api_key"))
+            upstream_checked = True
+        except Exception:  # noqa: BLE001
+            upstream_checked = True
+    if admin_view and upstream_checked and not upstream_configured:
         items.append({
             "id": "upstream_missing",
             "level": "danger",
@@ -204,7 +217,7 @@ def notifications(
             "action": "配置模型",
         })
 
-    if getattr(_user, "role", "") == "admin":
+    if admin_view:
         key_count = _gateway_key_count(db)
         if key_count == 0:
             items.append({
@@ -217,15 +230,14 @@ def notifications(
             })
 
     since = datetime.now(timezone.utc) - timedelta(hours=24)
-    recent_blocks = (
-        db.query(AuditLog)
-        .filter(
-            AuditLog.source == "gateway",
-            AuditLog.action == "BLOCK",
-            AuditLog.created_at >= since.replace(tzinfo=None),
-        )
-        .count()
+    blocks_query = db.query(AuditLog).filter(
+        AuditLog.source == "gateway",
+        AuditLog.action == "BLOCK",
+        AuditLog.created_at >= since.replace(tzinfo=None),
     )
+    if not admin_view:
+        blocks_query = blocks_query.filter(AuditLog.user_id == own_username)
+    recent_blocks = blocks_query.count()
     if recent_blocks:
         items.append({
             "id": "recent_gateway_blocks",

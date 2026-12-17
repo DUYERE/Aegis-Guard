@@ -129,7 +129,19 @@ def _generate_and_persist_jwt_secret() -> str:
     return new_secret
 
 JWT_ALGORITHM = "HS256"
-JWT_TTL_HOURS = int(get_setting("JWT_TTL_HOURS", env_var="JWT_TTL_HOURS") or "12")
+# 兼容旧引用（仅作为默认值展示）；实际签发/展示时用 get_jwt_ttl_hours() 运行时读取配置，
+# 避免在模块导入时固化 JWT_TTL_HOURS，导致后台修改配置后不生效。
+JWT_TTL_HOURS = 12
+
+
+def get_jwt_ttl_hours() -> int:
+    """运行时读取 JWT 有效期（小时），非法值回退 12。"""
+    try:
+        raw = str(get_setting("JWT_TTL_HOURS", env_var="JWT_TTL_HOURS") or "").strip()
+        hours = int(raw) if raw else 12
+        return hours if hours > 0 else 12
+    except (TypeError, ValueError):
+        return 12
 
 # 初始管理员账户（仅 admin 用户不存在时创建，密码修改后重启不会重置）
 # 安全修复（C2）：不再使用任何写死的、可猜测的默认口令。
@@ -184,7 +196,7 @@ def create_token(user: User) -> str:
         "jti": uuid.uuid4().hex,
         "tv": getattr(user, "token_version", 0) or 0,
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(hours=JWT_TTL_HOURS)).timestamp()),
+        "exp": int((now + timedelta(hours=get_jwt_ttl_hours())).timestamp()),
     }
     return jwt.encode(payload, _get_jwt_secret(), algorithm=JWT_ALGORITHM)
 
@@ -205,15 +217,42 @@ def decode_token(token: str) -> Optional[dict]:
 # 说明：JWT 无状态，登出吊销需服务端记录。此处用进程内集合做轻量吊销，
 # 单 worker 部署完全有效；多 worker 部署需替换为共享存储（如 Redis）方能全局生效。
 _revoked_jtis: set[str] = set()
+# jti -> token 过期时间戳（epoch 秒）；用于清理过期条目，避免吊销集合只增不减
+_revoked_exp: dict[str, float] = {}
 _revoked_lock = threading.Lock()
+_REVOKED_MAX_ENTRIES = 50000
+
+
+def _prune_revoked_locked(now: Optional[float] = None) -> None:
+    """清理已过期/超量的吊销条目（调用方须持有 _revoked_lock）。"""
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    expired = [j for j, exp in _revoked_exp.items() if exp <= now]
+    for j in expired:
+        _revoked_exp.pop(j, None)
+        _revoked_jtis.discard(j)
+    if len(_revoked_jtis) > _REVOKED_MAX_ENTRIES:
+        # 超量时淘汰最早过期的一批（保留较长时间内的吊销记录）
+        ordered = sorted(_revoked_exp.items(), key=lambda kv: kv[1])
+        for j, _exp in ordered[: len(_revoked_jtis) - _REVOKED_MAX_ENTRIES]:
+            _revoked_exp.pop(j, None)
+            _revoked_jtis.discard(j)
 
 
 def revoke_token(token: str) -> None:
-    """将令牌的 jti 加入吊销集合（登出时调用）。"""
+    """将令牌的 jti 加入吊销集合（登出时调用），并记录过期时间用于自动清理。"""
     payload = decode_token(token)
     if payload and payload.get("jti"):
+        jti = payload["jti"]
+        try:
+            exp = float(payload.get("exp") or 0)
+        except (TypeError, ValueError):
+            exp = 0.0
+        if exp <= 0:
+            exp = datetime.now(timezone.utc).timestamp() + get_jwt_ttl_hours() * 3600
         with _revoked_lock:
-            _revoked_jtis.add(payload["jti"])
+            _revoked_jtis.add(jti)
+            _revoked_exp[jti] = exp
+            _prune_revoked_locked()
 
 
 # ── 用户操作 ──────────────────────────────────────────────────
@@ -489,6 +528,7 @@ class ApiKeyUser:
     role: str = "user"
     username: str = "api_key"
     label: str = ""
+    key_id: str = ""
     environment: str = "prod"
     scopes: tuple = ()
     expires_at: int = 0
@@ -522,6 +562,7 @@ async def get_api_key_user(
         role=key_info.get("role", "user"),
         username="api_key:" + (key_info.get("label") or key_info.get("key_id", "")),
         label=key_info.get("label", ""),
+        key_id=key_info.get("key_id", ""),
         environment=key_info.get("environment", "prod"),
         scopes=tuple(key_info.get("scopes") or ()),
         expires_at=key_info.get("expires_at") or 0,

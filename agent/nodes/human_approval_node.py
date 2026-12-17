@@ -100,6 +100,7 @@ def human_approval_node(state: dict) -> dict:
             risk_score=state.get("risk_score", 0.0),
             reason=state.get("policy_reason", ""),
             scope="prompt",
+            trace_id=state.get("trace_id", ""),
         )
 
     decision = interrupt({

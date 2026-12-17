@@ -155,7 +155,7 @@ def get_retriever():
     """
     global _retriever
     from core.features import feature_enabled
-    if not feature_enabled("FEATURE_RAG", True):
+    if not feature_enabled("FEATURE_RAG", False):
         raise RuntimeError("RAG 功能已关闭（FEATURE_RAG=false）；仅防护模式无需安装 Chroma。")
     if _retriever is None:
         with _retriever_lock:
@@ -174,7 +174,7 @@ def get_test_retriever():
     global _test_retriever
     from pathlib import Path
     from core.features import feature_enabled
-    if not feature_enabled("FEATURE_RAG", True):
+    if not feature_enabled("FEATURE_RAG", False):
         raise RuntimeError("RAG 功能已关闭（FEATURE_RAG=false）；仅防护模式无需安装 Chroma。")
     if _test_retriever is None:
         with _retriever_lock:

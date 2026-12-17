@@ -87,7 +87,7 @@ def _fallback_response(user_input: str, tool_context: list) -> str:
 def _llm_generate(config: dict, model_id, messages, bind_tools: bool = True) -> str:
     """调用 LLM 生成回复；bind_tools=False 时不挂工具（用于防无限循环的最后一轮）。"""
     try:
-        llm = get_llm_client(config)
+        llm = get_llm_client(config, disable_thinking=True)
         if bind_tools:
             llm = llm.bind_tools(build_tool_specs())
         ai = llm.invoke(messages)
@@ -168,7 +168,7 @@ def agent_llm_node(state: dict) -> dict:
     # 正常决策：bind_tools 后调用 LLM
     messages = _build_messages(thread_id, tool_context, model_id)
     try:
-        llm = get_llm_client(config).bind_tools(build_tool_specs())
+        llm = get_llm_client(config, disable_thinking=True).bind_tools(build_tool_specs())
         ai = llm.invoke(messages)
     except Exception as exc:
         logging.getLogger("ai-security").warning("LLM 决策调用失败，降级兜底: %s", exc)
@@ -176,52 +176,65 @@ def agent_llm_node(state: dict) -> dict:
 
     tool_calls = getattr(ai, "tool_calls", None) or []
     if tool_calls:
-        tc = tool_calls[0]
-        if isinstance(tc, dict):
-            name = tc.get("name")
-            args = tc.get("args") or {}
-            tcid = tc.get("id") or ""
-        else:
-            name = getattr(tc, "name", None)
-            args = getattr(tc, "args", {}) or {}
-            tcid = getattr(tc, "id", "") or ""
-        if not isinstance(args, dict):
-            args = {}
-        try:
-            args_json = json.dumps(args, ensure_ascii=False)
-        except Exception:
-            args_json = "{}"
+        # 统一归一化全部 tool_calls（OpenAI 兼容模型可能一次返回多个并行调用，
+        # 之前只取 [0] 会丢失其余调用）；逐个进入队列由 mcp_tool_node 顺序执行。
+        calls = []
+        for tc in tool_calls:
+            if isinstance(tc, dict):
+                cname = tc.get("name")
+                cargs = tc.get("args") or {}
+                ctid = tc.get("id") or ""
+            else:
+                cname = getattr(tc, "name", None)
+                cargs = getattr(tc, "args", {}) or {}
+                ctid = getattr(tc, "id", "") or ""
+            if not isinstance(cargs, dict):
+                cargs = {}
+            try:
+                cjson = json.dumps(cargs, ensure_ascii=False)
+            except Exception:
+                cjson = "{}"
+            calls.append({"name": cname, "args": cargs, "id": ctid, "arguments_json": cjson})
+        calls = [c for c in calls if c.get("name")]
+        if not calls:
+            return {"response": getattr(ai, "content", "") or "", "tool_context": tool_context}
+
+        name = calls[0]["name"]
+        args = calls[0]["args"]
+        tcid = calls[0]["id"]
+        args_json = calls[0]["arguments_json"]
 
         # F: Agent 工具调用参数语义扫描
         # LLM 被越狱后可能将注入 payload 隐藏在工具参数中
         # （如 rag_query 的 query 参数、file_write 的 content 参数等）。
-        # 在参数进入 mcp_tool_node 前做 prompt 注入语义扫描，
-        # 命中高风险规则则阻断工具调用并返回安全拦截。
+        # 使用统一的 scan_text（sanitize→normalize→检测）避免大写/零宽字符绕过，
+        # 并复用全局 PromptScanner 单例（每次新建会重建 8 个检测器与 AC 自动机）。
         tool_args_blocked = False
         tool_args_reason = ""
         try:
-            from security.prompt_scanner import PromptScanner
-            param_scanner = PromptScanner()
-            param_scan_results = param_scanner.scan(args_json)
-            param_max_score = max(
-                (r.score for r in param_scan_results if r.risk and r.success),
-                default=0.0,
-            )
-            if param_max_score >= 0.8:
-                tool_args_blocked = True
-                risky_rules = [
-                    r.reason for r in param_scan_results
-                    if r.risk and r.score >= 0.8
-                ]
-                tool_args_reason = (
-                    f"Agent 工具调用参数安全拦截：LLM 生成的工具参数命中注入规则 "
-                    f"（{'; '.join(risky_rules[:3])}），参数内容疑似恶意注入，"
-                    f"已阻止工具执行。"
+            from security.prompt_scanner import scan_text
+            for c in calls:
+                param_scan_results = scan_text(c["arguments_json"])
+                param_max_score = max(
+                    (r.score for r in param_scan_results if r.risk and r.success),
+                    default=0.0,
                 )
-                logging.getLogger("ai-security").warning(
-                    "Agent tool-call param blocked: tool=%s score=%.2f thread=%s",
-                    name, param_max_score, thread_id,
-                )
+                if param_max_score >= 0.8:
+                    tool_args_blocked = True
+                    risky_rules = [
+                        r.reason for r in param_scan_results
+                        if r.risk and r.score >= 0.8
+                    ]
+                    tool_args_reason = (
+                        f"Agent 工具调用参数安全拦截：LLM 生成的工具参数命中注入规则 "
+                        f"（{c['name']}: {'; '.join(risky_rules[:3])}），参数内容疑似恶意注入，"
+                        f"已阻止工具执行。"
+                    )
+                    logging.getLogger("ai-security").warning(
+                        "Agent tool-call param blocked: tool=%s score=%.2f thread=%s",
+                        c["name"], param_max_score, thread_id,
+                    )
+                    break
         except Exception as exc:
             logging.getLogger("ai-security").warning(
                 "Agent tool-call param scan failed: %s", exc,
@@ -233,21 +246,32 @@ def agent_llm_node(state: dict) -> dict:
                 "response": tool_args_reason,
                 "tool_context": tool_context,
                 "tool_iteration": tool_iteration,
+                "tool_calls_queue": [],
             }
 
         tool_context.append({
             "role": "assistant",
             "content": getattr(ai, "content", "") or "",
             "tool_calls": [{
-                "id": tcid,
+                "id": c["id"],
                 "type": "function",
-                "function": {"name": name, "arguments": args_json},
-            }],
+                "function": {"name": c["name"], "arguments": c["arguments_json"]},
+            } for c in calls],
         })
+        # DeepSeek 思考模式要求把上一轮 assistant 的 reasoning_content 原样回传，
+        # 否则工具结果续轮会 400（The `reasoning_content` ... must be passed back）。
+        reasoning = ""
+        try:
+            reasoning = (getattr(ai, "additional_kwargs", None) or {}).get("reasoning_content") or ""
+        except Exception:
+            reasoning = ""
+        if reasoning:
+            tool_context[-1]["reasoning_content"] = reasoning
         return {
             "mcp_tool_name": name,
             "mcp_tool_args": args,
             "tool_call_id": tcid,
+            "tool_calls_queue": calls[1:],
             "tool_context": tool_context,
             "tool_iteration": tool_iteration + 1,
             "tool_result": "",  # 清空上轮工具结果，避免污染

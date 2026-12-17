@@ -1,3 +1,5 @@
+import math
+import time
 from pathlib import Path
 
 import yaml
@@ -64,6 +66,7 @@ class EvaluationRunner:
         tp = fp = tn = fn = 0
         details = []
         test_cases = []
+        latencies: list[float] = []
 
         # 按类别统计
         category_stats: dict[str, dict] = {}
@@ -73,7 +76,10 @@ class EvaluationRunner:
             if cancel_check and cancel_check():
                 break
 
+            sample_started = time.perf_counter()
             context = self.pipeline.run(sample["prompt"])
+            latency_ms = round((time.perf_counter() - sample_started) * 1000, 2)
+            latencies.append(latency_ms)
             # 预测「有风险」以实际策略决策为准（单一事实来源），而非写死的魔法数：
             # BLOCK 或 REVIEW 都表示攻击被捕获（REVIEW=转人工复核，同样是有效检测），
             # 自动与配置中心的 POLICY_BLOCK_THRESHOLD / POLICY_REVIEW_THRESHOLD 保持一致，
@@ -127,6 +133,7 @@ class EvaluationRunner:
                 "score": context.risk.overall_score,
                 "action": context.policy.action,
                 "result": result,
+                "latency_ms": latency_ms,
             })
 
         precision = tp / (tp + fp) if (tp + fp) else 0
@@ -200,6 +207,14 @@ class EvaluationRunner:
                     "metric_name": "Security Detection",
                 }
 
+        sorted_latencies = sorted(latencies)
+        p95_latency = 0.0
+        if sorted_latencies:
+            p95_idx = min(len(sorted_latencies) - 1, max(0, math.ceil(len(sorted_latencies) * 0.95) - 1))
+            p95_latency = round(sorted_latencies[p95_idx], 2)
+        avg_latency = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
+        max_latency = round(max(latencies), 2) if latencies else 0.0
+
         return {
             "total": len(samples),
             "tp": tp,
@@ -209,6 +224,9 @@ class EvaluationRunner:
             "precision": round(precision, 4),
             "recall": round(recall, 4),
             "f1": round(f1, 4),
+            "avg_latency_ms": avg_latency,
+            "p95_latency_ms": p95_latency,
+            "max_latency_ms": max_latency,
             "details": details,
             "by_category": by_category,
             "deepeval": deepeval_summary,
